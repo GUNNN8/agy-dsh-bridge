@@ -1,0 +1,32 @@
+{
+  "name": "agy-dsh-bridge",
+  "version": "0.3.0",
+  "description": "Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin for DeepSeek Harness (DSH) in headless mode.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "agy-dsh-bridge": "./dsh-mcp.mjs"
+  },
+  "scripts": {
+    "setup": "node install.mjs",
+    "uninstall-bridge": "node uninstall.mjs",
+    "selftest": "node selftest.mjs",
+    "check": "node --check dsh-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/dsh-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/constants.mjs && node --check scripts/build-ui.mjs",
+    "build:ui": "node scripts/build-ui.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "dsh",
+    "deepseek",
+    "mcp",
+    "mcp-app",
+    "plugin"
+  ],
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "esbuild": "^0.28.2"
+  }
+}

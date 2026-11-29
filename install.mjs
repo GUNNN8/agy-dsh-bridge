@@ -1,0 +1,345 @@
+#!/usr/bin/env node
+// install.mjs — cross-platform installer/upgrader for agy-dsh-bridge. Idempotent.
+//
+// Usage:
+//   node install.mjs                 Install as an Antigravity plugin (~/.gemini/config/plugins/agy-dsh-bridge)
+//   node install.mjs --mode plugin   Same as default (migrates any legacy standalone dsh-bridge entry)
+//   node install.mjs --mode standalone  Register directly in ~/.gemini/config/mcp_config.json without plugin UI
+//
+// Rollback: node uninstall.mjs [--remove-profile] [--remove-settings]
+
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_AGY_TIMEOUT,
+  DEFAULT_MCP_SERVER_KEY,
+  PLUGIN_DIR_NAME,
+  getGeminiConfigDir,
+  getPluginInstallDir,
+  getPluginMcpConfigPath,
+  getStandaloneMcpConfigPath,
+} from './lib/constants.mjs';
+import { resolveDshBin } from './lib/dsh-bin.mjs';
+import { MAX_TIMEOUT, getBridgeProfileName, getDshHome, getMcpServerName } from './lib/settings.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROFILE = getBridgeProfileName();
+const TEMPLATE = 'headless';
+const SERVER_NAME = getMcpServerName();
+const MARK_START = '# >>> agy-dsh-bridge';
+const MARK_END = '# <<< agy-dsh-bridge';
+
+const modeFlagIdx = process.argv.indexOf('--mode');
+const rawMode = modeFlagIdx >= 0 ? process.argv[modeFlagIdx + 1] : 'plugin';
+const INSTALL_MODE = process.argv.includes('--standalone') ? 'standalone' : rawMode;
+if (INSTALL_MODE !== 'plugin' && INSTALL_MODE !== 'standalone') {
+  console.error(`✗ Unsupported --mode "${INSTALL_MODE}". Use "plugin" or "standalone".`);
+  process.exit(1);
+}
+
+const dshHome = getDshHome();
+const profileDir = path.join(dshHome, 'profiles', PROFILE);
+const profilePatch = path.join(profileDir, 'cordis.patch.yml');
+const geminiConfigDir = getGeminiConfigDir();
+const standaloneMcpConfig = getStandaloneMcpConfigPath();
+const pluginDir = getPluginInstallDir();
+const pluginMcpConfig = getPluginMcpConfigPath();
+
+const say = (line = '') => console.log(line);
+const step = (n, title) => say(`\n[${n}/3] ${title}`);
+const die = (message) => {
+  console.error(`\n✗ ${message}`);
+  process.exit(1);
+};
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
+
+// ---------- 1. DSH profile ----------
+
+step(1, `DSH profile "${PROFILE}"  ->  ${profileDir}`);
+
+let dshBin;
+try {
+  dshBin = resolveDshBin();
+} catch (err) {
+  die(err.message);
+}
+say(`dsh launcher: ${dshBin}`);
+
+if (!existsSync(path.join(profileDir, 'package.json'))) {
+  if (existsSync(profileDir)) {
+    die(
+      `${profileDir} exists but has no package.json — it is not a complete profile.\n` +
+        `Delete it by hand (after checking it is not yours) and re-run this installer.`
+    );
+  }
+  say('not found — creating it from the shipped "headless" template …');
+  run(dshBin, ['--profile', PROFILE, '--from-default-profile', TEMPLATE, '--help'], 'help (profile initialisation)');
+  if (!existsSync(path.join(profileDir, 'package.json'))) {
+    say('  --help did not initialise the profile; running a one-line task to force initialisation …');
+    run(
+      dshBin,
+      ['--profile', PROFILE, '--from-default-profile', TEMPLATE, '--json', '--approval-policy', 'never', 'Reply with the single word OK.'],
+      'initialisation task',
+      { allowFailure: true }
+    );
+  }
+  if (!existsSync(path.join(profileDir, 'package.json'))) {
+    die(`could not create the profile at ${profileDir}; see the launcher output above.`);
+  }
+} else {
+  say('already exists — keeping its package.json and other files.');
+}
+
+const manifest = JSON.parse(readText(path.join(profileDir, 'package.json')));
+const bundles = manifest?.dsh?.profile?.bundles ?? [];
+say(`bundles: ${bundles.join(', ') || '(none)'}`);
+if (!bundles.includes('@deepseek-ai/dsh-headless')) {
+  die(`profile "${PROFILE}" is not based on the headless bundle; refusing to patch it.`);
+}
+
+// ---------- 2. profile patch ----------
+
+step(2, `Profile patch  ->  ${profilePatch}`);
+
+const block =
+  [
+    `${MARK_START} — managed by install.mjs; re-run it instead of editing by hand.`,
+    '# Headless disables the interactive credential store by default. Re-enable it so the keys',
+    '# and logins saved in the DSH GUI (settings -> models) are usable from this profile.',
+    '# Providers, models, and default model are read dynamically from the configured source profile',
+    '# and passed via a temporary --patch at runtime so GUI/gateway updates take effect immediately.',
+    '- id: credentials',
+    '  disabled: false',
+    '- id: authorization',
+    '  disabled: false',
+    '- id: deepseek-account',
+    '  disabled: false',
+    MARK_END,
+  ].join('\n') + '\n';
+
+const existing = existsSync(profilePatch) ? readText(profilePatch) : '';
+const withoutOld = existing.replace(new RegExp(`\\n?${escapeRegExp(MARK_START)}[\\s\\S]*?${escapeRegExp(MARK_END)}\\n?`, 'g'), '');
+const kept = keepTemplateShell(withoutOld.split(/\r?\n/));
+const next = (kept.length ? kept.join('\n').replace(/\n{3,}$/, '\n\n') + '\n' : '') + block;
+mkdirSync(profileDir, { recursive: true });
+writeFileSync(profilePatch, next, 'utf8');
+say(`${existing.includes(MARK_START) ? 'replaced' : 'appended'} the agy-dsh-bridge block (${block.split('\n').length} lines);`);
+say(`preserved ${kept.length ? kept.length + ' lines of' : 'no'} template content before it.`);
+
+// ---------- 3. Antigravity plugin or standalone MCP config ----------
+
+if (INSTALL_MODE === 'plugin') {
+  step(3, `Antigravity plugin  ->  ${pluginDir}`);
+
+  const migratedLegacy = removeLegacyStandaloneEntry();
+  mkdirSync(path.join(pluginDir, 'assets'), { recursive: true });
+
+  const copyIfExternal = (relPath) => {
+    const src = path.join(HERE, relPath);
+    const dest = path.join(pluginDir, relPath);
+    if (!existsSync(src)) return;
+    if (path.resolve(src) === path.resolve(dest)) return;
+    mkdirSync(path.dirname(dest), { recursive: true });
+    copyFileSync(src, dest);
+  };
+
+  copyIfExternal('plugin.json');
+  copyIfExternal(path.join('assets', 'logo.svg'));
+  copyIfExternal('README.md');
+
+  const pluginCfg = readOrCreateJson(pluginMcpConfig, { mcpServers: {} });
+  pluginCfg.mcpServers = pluginCfg.mcpServers && typeof pluginCfg.mcpServers === 'object' ? pluginCfg.mcpServers : {};
+
+  const pluginKey = DEFAULT_MCP_SERVER_KEY;
+  const prevEntry =
+    pluginCfg.mcpServers[pluginKey] && typeof pluginCfg.mcpServers[pluginKey] === 'object'
+      ? pluginCfg.mcpServers[pluginKey]
+      : {};
+  const legacyEnv = migratedLegacy?.env && typeof migratedLegacy.env === 'object' ? migratedLegacy.env : {};
+  const prevEnv = prevEntry.env && typeof prevEntry.env === 'object' ? prevEntry.env : {};
+  const mergedEnv = {
+    ...legacyEnv,
+    ...prevEnv,
+    DSH_BIN: dshBin,
+    DSH_BRIDGE_PROFILE: PROFILE,
+    DSH_BRIDGE_MCP_NAME: `${PLUGIN_DIR_NAME}_${pluginKey}`,
+  };
+  if (process.env.DSH_HOME && !mergedEnv.DSH_HOME) mergedEnv.DSH_HOME = process.env.DSH_HOME;
+
+  const keptTimeout = prevEntry.timeoutSeconds ?? migratedLegacy?.timeoutSeconds ?? DEFAULT_AGY_TIMEOUT;
+  const isInPlacePlugin = path.resolve(HERE) === path.resolve(pluginDir);
+
+  pluginCfg.mcpServers[pluginKey] = {
+    ...prevEntry,
+    command: process.execPath,
+    args: [isInPlacePlugin ? '${PLUGIN_ROOT}/dsh-mcp.mjs' : path.join(HERE, 'dsh-mcp.mjs')],
+    cwd: isInPlacePlugin ? '${PLUGIN_ROOT}' : HERE,
+    env: mergedEnv,
+    timeoutSeconds: keptTimeout,
+  };
+
+  writeFileSync(pluginMcpConfig, JSON.stringify(pluginCfg, null, 2) + '\n', 'utf8');
+  say(`plugin installed (${pluginMcpConfig}); server="${PLUGIN_DIR_NAME}_${pluginKey}" timeoutSeconds=${keptTimeout}`);
+  if (migratedLegacy) {
+    say(`migrated settings from legacy standalone entry in ${standaloneMcpConfig} (backup kept).`);
+  }
+  warnOnTimeout(mergedEnv, keptTimeout);
+
+  say('');
+  say('Install finished. What changed:');
+  say(`  • DSH profile     ${profileDir}`);
+  say(`  • profile patch   ${profilePatch}`);
+  say(`  • Antigravity     ${pluginDir}`);
+  say('');
+  say('Next:');
+  say('  1. Open or restart Antigravity (or refresh MCP servers) so it loads plugin "agy-dsh-bridge".');
+  say('  2. Look for "DSH Bridge" in the left sidebar or side pane "+" menu to adjust settings visually.');
+  say('  3. Run `node selftest.mjs` (or `selftest.cmd` on Windows) to verify models, run, stdin, UI, and cancellation.');
+  say('  4. Rollback anytime: `node uninstall.mjs` (or `uninstall.cmd` on Windows).');
+  say('');
+} else {
+  step(3, `Antigravity standalone MCP config  ->  ${standaloneMcpConfig}`);
+
+  const config = readOrCreateJson(standaloneMcpConfig, { mcpServers: {} }, true);
+  config.mcpServers = config.mcpServers && typeof config.mcpServers === 'object' ? config.mcpServers : {};
+
+  const prevEntry =
+    config.mcpServers[SERVER_NAME] && typeof config.mcpServers[SERVER_NAME] === 'object'
+      ? config.mcpServers[SERVER_NAME]
+      : {};
+  const prevEnv = prevEntry.env && typeof prevEntry.env === 'object' ? prevEntry.env : {};
+  const keptTimeout = prevEntry.timeoutSeconds ?? DEFAULT_AGY_TIMEOUT;
+  const mergedEnv = {
+    ...prevEnv,
+    DSH_BIN: dshBin,
+    DSH_BRIDGE_PROFILE: PROFILE,
+    DSH_BRIDGE_MCP_NAME: SERVER_NAME,
+  };
+  if (process.env.DSH_HOME && !mergedEnv.DSH_HOME) mergedEnv.DSH_HOME = process.env.DSH_HOME;
+
+  config.mcpServers[SERVER_NAME] = {
+    ...prevEntry,
+    command: process.execPath,
+    args: [path.join(HERE, 'dsh-mcp.mjs')],
+    cwd: HERE,
+    env: mergedEnv,
+    timeoutSeconds: keptTimeout,
+  };
+  writeFileSync(standaloneMcpConfig, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  const others = Object.keys(config.mcpServers).filter((k) => k !== SERVER_NAME);
+  say(
+    `server "${SERVER_NAME}" merge-updated (node: ${process.execPath}, timeoutSeconds: ${keptTimeout}); ` +
+      `other servers kept: ${others.join(', ') || '(none)'}`
+  );
+  warnOnTimeout(mergedEnv, keptTimeout);
+
+  say('');
+  say('Install finished (standalone mode). Next:');
+  say(`  1. Restart Antigravity so it picks up "${SERVER_NAME}".`);
+  say('  2. Run `node selftest.mjs` to verify everything works.');
+  say('');
+}
+
+// ---------- helpers ----------
+
+function removeLegacyStandaloneEntry() {
+  if (!existsSync(standaloneMcpConfig)) return null;
+  const raw = readText(standaloneMcpConfig).trim();
+  if (!raw) return null;
+  let cfg;
+  try {
+    cfg = JSON.parse(raw);
+  } catch {
+    die(`${standaloneMcpConfig} is not valid JSON — fix or move it aside, then re-run.`);
+  }
+  const servers = cfg?.mcpServers;
+  if (!servers || typeof servers !== 'object') return null;
+  const legacyKey = SERVER_NAME in servers ? SERVER_NAME : DEFAULT_MCP_SERVER_KEY in servers ? DEFAULT_MCP_SERVER_KEY : null;
+  if (!legacyKey) return null;
+  const legacy = structuredClone(servers[legacyKey]);
+  const backup = `${standaloneMcpConfig}.bak-${stamp()}`;
+  copyFileSync(standaloneMcpConfig, backup);
+  delete servers[legacyKey];
+  writeFileSync(standaloneMcpConfig, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+  say(`backup of standalone mcp_config: ${backup}`);
+  return legacy;
+}
+
+function readOrCreateJson(filePath, fallback, backupIfExists = false) {
+  if (existsSync(filePath)) {
+    const raw = readText(filePath).trim();
+    if (backupIfExists) {
+      const backup = `${filePath}.bak-${stamp()}`;
+      copyFileSync(filePath, backup);
+      say(`backup: ${backup}`);
+    }
+    if (raw) {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        die(`${filePath} is not valid JSON — fix or move it aside, then re-run.`);
+      }
+    }
+    return structuredClone(fallback);
+  }
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  return structuredClone(fallback);
+}
+
+function warnOnTimeout(envObj, keptTimeout) {
+  const customTimeout = Number(envObj.DSH_BRIDGE_TIMEOUT);
+  if (Number.isFinite(customTimeout)) {
+    if (customTimeout > MAX_TIMEOUT) {
+      say(`! Note: DSH_BRIDGE_TIMEOUT=${customTimeout}s exceeds the bridge cap of ${MAX_TIMEOUT}s and will be clamped.`);
+    } else if (Number.isFinite(Number(keptTimeout)) && customTimeout > Number(keptTimeout) - 60) {
+      say(`! Warning: DSH_BRIDGE_TIMEOUT=${customTimeout}s is close to mcp_config timeoutSeconds=${keptTimeout}s.`);
+    }
+  }
+}
+
+function run(bin, args, label, { allowFailure = false } = {}) {
+  const result = spawnSync(process.execPath, [bin, ...args], {
+    encoding: 'utf8',
+    cwd: HERE,
+    env: process.env,
+    windowsHide: true,
+  });
+  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
+  if (output) {
+    const tail = output.split(/\r?\n/).slice(-12).join('\n');
+    say(`  [launcher · ${label} · exit ${result.status}]`);
+    for (const line of tail.split('\n')) say(`    ${line}`);
+  }
+  if (!allowFailure && result.status !== 0) die(`launcher ${label} failed with exit code ${result.status}.`);
+  return result;
+}
+
+function readText(file) {
+  return readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+}
+
+function keepTemplateShell(lines) {
+  const isPlaceholder = (t) => t === '' || t.startsWith('#') || t === '[]' || t === '{}' || t === '---';
+  const significant = lines.filter((l) => !isPlaceholder(l.trim()));
+  if (significant.length) {
+    const copy = [...lines];
+    while (copy.length && copy[copy.length - 1].trim() === '') copy.pop();
+    return copy;
+  }
+  return lines.filter((l) => {
+    const t = l.trim();
+    return t === '' || t.startsWith('#');
+  });
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

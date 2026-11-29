@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "dsh-bridge": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dsh-mcp.mjs"],
+      "env": {
+        "DSH_BRIDGE_PROFILE": "agy-bridge",
+        "DSH_BRIDGE_MCP_NAME": "agy-dsh-bridge_dsh-bridge"
+      },
+      "timeoutSeconds": 900
+    }
+  }
+}

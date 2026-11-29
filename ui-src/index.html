@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>DSH Bridge Settings</title>
+    <style>/*__INLINE_CSS__*/</style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="page-title">DSH Bridge</h1>
+        <p id="page-subtitle" class="muted">Configure how Antigravity talks to DeepSeek Harness (DSH).</p>
+      </div>
+      <div class="topbar-actions">
+        <button id="lang-toggle" type="button" class="btn btn-ghost" aria-label="Switch language">中文</button>
+        <button id="refresh-btn" type="button" class="btn btn-secondary">Test &amp; Refresh</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="loading-bar" class="loading-bar" hidden>
+        <progress aria-label="Loading settings"></progress>
+      </div>
+
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+      <section class="card" aria-labelledby="health-heading">
+        <h2 id="health-heading">Environment Status</h2>
+        <dl id="health-grid" class="health-grid"></dl>
+        <p id="timeout-warning" class="alert alert-warning" hidden></p>
+      </section>
+
+      <form id="settings-form" aria-labelledby="page-title" novalidate>
+        <section class="card" aria-labelledby="model-heading">
+          <h2 id="model-heading">Model &amp; Provider</h2>
+
+          <div class="field">
+            <label for="model-picker-trigger" id="lbl-default-model">Default model for dsh_run</label>
+            <span id="hint-default-model" class="hint">Used when dsh_run omits model. Does not change DSH web profile settings.</span>
+            <div id="model-picker" class="picker">
+              <button
+                id="model-picker-trigger"
+                type="button"
+                class="picker-trigger"
+                aria-expanded="false"
+                aria-controls="model-picker-panel"
+                aria-describedby="hint-default-model"
+              >
+                <span id="model-picker-summary" class="picker-summary">
+                  <span id="model-picker-title" class="picker-title">Auto</span>
+                  <span id="model-picker-sub" class="picker-sub"></span>
+                </span>
+                <span class="picker-chevron" aria-hidden="true">▾</span>
+              </button>
+
+              <div id="model-picker-panel" class="picker-panel" hidden>
+                <div class="picker-search-wrap">
+                  <input
+                    id="model-search"
+                    type="search"
+                    placeholder="Search models..."
+                    aria-label="Search models"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                </div>
+                <div id="model-picker-list" class="picker-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="default-effort" id="lbl-default-effort">Default reasoning effort</label>
+            <span id="hint-default-effort" class="hint">Applied when dsh_run omits reasoning_effort.</span>
+            <select id="default-effort" name="defaultReasoningEffort" aria-describedby="hint-default-effort"></select>
+          </div>
+
+          <details class="details-box">
+            <summary id="summary-advanced">Advanced: Source profile, bare-name provider &amp; diagnostics</summary>
+            <div class="details-body">
+              <div class="field">
+                <label for="web-profile" id="lbl-web-profile">Source DSH profile</label>
+                <span id="hint-web-profile" class="hint">Reads providers, default model, and MCP list from this DSH profile (default: web).</span>
+                <input
+                  id="web-profile"
+                  name="webProfile"
+                  type="text"
+                  list="profile-suggestions"
+                  aria-describedby="hint-web-profile err-web-profile"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                />
+                <datalist id="profile-suggestions"></datalist>
+                <span id="err-web-profile" class="field-error" hidden></span>
+              </div>
+
+              <div class="field">
+                <label for="primary-provider" id="lbl-primary-provider">Primary query provider (bare names)</label>
+                <span id="hint-primary-provider" class="hint">Searched first when a task passes a bare model name without provider/.</span>
+                <select id="primary-provider" name="primaryProvider" aria-describedby="hint-primary-provider"></select>
+              </div>
+
+              <div class="table-wrap">
+                <table>
+                  <caption id="models-caption">Configured and built-in model providers available to DSH</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" id="col-provider">Provider</th>
+                      <th scope="col" id="col-source">Source</th>
+                      <th scope="col" id="col-cred">Credential</th>
+                      <th scope="col" id="col-count">Models</th>
+                    </tr>
+                  </thead>
+                  <tbody id="providers-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section class="card" aria-labelledby="perm-heading">
+          <h2 id="perm-heading">Execution &amp; Permission Defaults</h2>
+
+          <div class="field">
+            <label for="default-timeout" id="lbl-default-timeout">Default run timeout (seconds)</label>
+            <span id="hint-default-timeout" class="hint">Allowed range: 10 to 840 seconds (leaves headroom under Antigravity's 900s cap).</span>
+            <input
+              id="default-timeout"
+              name="defaultTimeout"
+              type="number"
+              min="10"
+              max="840"
+              step="1"
+              inputmode="numeric"
+              aria-describedby="hint-default-timeout err-default-timeout"
+              required
+            />
+            <span id="err-default-timeout" class="field-error" hidden></span>
+          </div>
+
+          <fieldset class="fieldset">
+            <legend id="legend-perm">Permission level used when dsh_run omits permission_mode</legend>
+            <div id="perm-options" class="radio-stack"></div>
+          </fieldset>
+        </section>
+
+        <section class="card" aria-labelledby="cap-heading">
+          <h2 id="cap-heading">Capabilities &amp; MCP Sync</h2>
+
+          <p id="cap-empty-note" class="hint" hidden></p>
+
+          <div id="cap-toggle-list" class="toggle-list">
+            <div id="row-office" class="toggle-row" hidden>
+              <div class="toggle-copy">
+                <label for="enable-office" id="lbl-enable-office">Mount built-in Office suite</label>
+                <span id="status-office" class="hint"></span>
+              </div>
+              <input id="enable-office" name="enableOffice" type="checkbox" switch />
+            </div>
+
+            <div id="row-free-search" class="toggle-row" hidden>
+              <div class="toggle-copy">
+                <label for="enable-free-search" id="lbl-enable-free-search">Mount dsh-free-search</label>
+                <span id="status-free-search" class="hint"></span>
+              </div>
+              <input id="enable-free-search" name="enableFreeSearch" type="checkbox" switch />
+            </div>
+
+            <div id="row-sync-all-mcp" class="toggle-row" hidden>
+              <div class="toggle-copy">
+                <label for="sync-all-mcp" id="lbl-sync-all-mcp">Sync all enabled MCP servers from source profile</label>
+                <span id="hint-sync-all-mcp" class="hint"></span>
+              </div>
+              <input id="sync-all-mcp" name="syncAllMcp" type="checkbox" switch />
+            </div>
+          </div>
+
+          <fieldset class="fieldset" id="mcp-fieldset" hidden>
+            <legend id="legend-mcp">Select MCP servers to sync into headless runs</legend>
+            <div id="mcp-list" class="mcp-list"></div>
+          </fieldset>
+        </section>
+
+        <div class="form-actions">
+          <button id="save-btn" type="submit" class="btn btn-primary">Save Settings</button>
+          <button id="reset-btn" type="button" class="btn btn-secondary">Reset to Defaults</button>
+        </div>
+      </form>
+    </main>
+
+    <footer class="footer">
+      <span id="footer-info" class="muted"></span>
+    </footer>
+
+    <script type="module">/*__INLINE_JS__*/</script>
+  </body>
+</html>
