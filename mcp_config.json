@@ -7,7 +7,12 @@
         "DSH_BRIDGE_PROFILE": "agy-bridge",
         "DSH_BRIDGE_MCP_NAME": "agy-dsh-bridge_dsh-bridge"
       },
-      "timeoutSeconds": 900
+      "timeoutSeconds": -1,
+      "tools": {
+        "dsh_run": {
+          "background": "always"
+        }
+      }
     }
   }
 }

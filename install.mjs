@@ -5,6 +5,7 @@
 //   node install.mjs                 Install as an Antigravity plugin (~/.gemini/config/plugins/agy-dsh-bridge)
 //   node install.mjs --mode plugin   Same as default (migrates any legacy standalone dsh-bridge entry)
 //   node install.mjs --mode standalone  Register directly in ~/.gemini/config/mcp_config.json without plugin UI
+//   node install.mjs --keep-timeout  Keep an existing positive timeoutSeconds instead of migrating to -1
 //
 // Rollback: node uninstall.mjs [--remove-profile] [--remove-settings]
 
@@ -28,7 +29,18 @@ import {
   getStandaloneMcpConfigPath,
 } from './lib/constants.mjs';
 import { resolveDshBin } from './lib/dsh-bin.mjs';
-import { MAX_TIMEOUT, getBridgeProfileName, getDshHome, getMcpServerName } from './lib/settings.mjs';
+import {
+  DEFAULT_TIMEOUT,
+  HARD_MAX_TIMEOUT,
+  MAX_TIMEOUT,
+  MIN_TIMEOUT,
+  clampInt,
+  envNumber,
+  getBridgeProfileName,
+  getDshHome,
+  getMcpServerName,
+  resolveEffectiveSettings,
+} from './lib/settings.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROFILE = getBridgeProfileName();
@@ -40,6 +52,7 @@ const MARK_END = '# <<< agy-dsh-bridge';
 const modeFlagIdx = process.argv.indexOf('--mode');
 const rawMode = modeFlagIdx >= 0 ? process.argv[modeFlagIdx + 1] : 'plugin';
 const INSTALL_MODE = process.argv.includes('--standalone') ? 'standalone' : rawMode;
+const KEEP_TIMEOUT = process.argv.includes('--keep-timeout');
 if (INSTALL_MODE !== 'plugin' && INSTALL_MODE !== 'standalone') {
   console.error(`✗ Unsupported --mode "${INSTALL_MODE}". Use "plugin" or "standalone".`);
   process.exit(1);
@@ -174,7 +187,8 @@ if (INSTALL_MODE === 'plugin') {
   };
   if (process.env.DSH_HOME && !mergedEnv.DSH_HOME) mergedEnv.DSH_HOME = process.env.DSH_HOME;
 
-  const keptTimeout = prevEntry.timeoutSeconds ?? migratedLegacy?.timeoutSeconds ?? DEFAULT_AGY_TIMEOUT;
+  const keptTimeout = resolveTimeoutSeconds(prevEntry, migratedLegacy);
+  const mergedTools = mergeToolsConfig(prevEntry, migratedLegacy);
   const isInPlacePlugin = path.resolve(HERE) === path.resolve(pluginDir);
 
   pluginCfg.mcpServers[pluginKey] = {
@@ -184,10 +198,14 @@ if (INSTALL_MODE === 'plugin') {
     cwd: isInPlacePlugin ? '${PLUGIN_ROOT}' : HERE,
     env: mergedEnv,
     timeoutSeconds: keptTimeout,
+    tools: mergedTools,
   };
 
   writeFileSync(pluginMcpConfig, JSON.stringify(pluginCfg, null, 2) + '\n', 'utf8');
-  say(`plugin installed (${pluginMcpConfig}); server="${PLUGIN_DIR_NAME}_${pluginKey}" timeoutSeconds=${keptTimeout}`);
+  say(
+    `plugin installed (${pluginMcpConfig}); server="${PLUGIN_DIR_NAME}_${pluginKey}" ` +
+      `timeoutSeconds=${keptTimeout} dsh_run.background="always"`
+  );
   if (migratedLegacy) {
     say(`migrated settings from legacy standalone entry in ${standaloneMcpConfig} (backup kept).`);
   }
@@ -199,10 +217,13 @@ if (INSTALL_MODE === 'plugin') {
   say(`  • profile patch   ${profilePatch}`);
   say(`  • Antigravity     ${pluginDir}`);
   say('');
+  say('! Warning: Re-running install.mjs updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
+  say('  and terminates any currently running background DSH tasks (saved sessions remain resumable via session_id).');
+  say('');
   say('Next:');
   say('  1. Open or restart Antigravity (or refresh MCP servers) so it loads plugin "agy-dsh-bridge".');
   say('  2. Look for "DSH Bridge" in the left sidebar or side pane "+" menu to adjust settings visually.');
-  say('  3. Run `node selftest.mjs` (or `selftest.cmd` on Windows) to verify models, run, stdin, UI, and cancellation.');
+  say('  3. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
   say('  4. Rollback anytime: `node uninstall.mjs` (or `uninstall.cmd` on Windows).');
   say('');
 } else {
@@ -216,7 +237,8 @@ if (INSTALL_MODE === 'plugin') {
       ? config.mcpServers[SERVER_NAME]
       : {};
   const prevEnv = prevEntry.env && typeof prevEntry.env === 'object' ? prevEntry.env : {};
-  const keptTimeout = prevEntry.timeoutSeconds ?? DEFAULT_AGY_TIMEOUT;
+  const keptTimeout = resolveTimeoutSeconds(prevEntry, null);
+  const mergedTools = mergeToolsConfig(prevEntry, null);
   const mergedEnv = {
     ...prevEnv,
     DSH_BIN: dshBin,
@@ -232,19 +254,23 @@ if (INSTALL_MODE === 'plugin') {
     cwd: HERE,
     env: mergedEnv,
     timeoutSeconds: keptTimeout,
+    tools: mergedTools,
   };
   writeFileSync(standaloneMcpConfig, JSON.stringify(config, null, 2) + '\n', 'utf8');
   const others = Object.keys(config.mcpServers).filter((k) => k !== SERVER_NAME);
   say(
-    `server "${SERVER_NAME}" merge-updated (node: ${process.execPath}, timeoutSeconds: ${keptTimeout}); ` +
+    `server "${SERVER_NAME}" merge-updated (node: ${process.execPath}, timeoutSeconds: ${keptTimeout}, dsh_run.background: "always"); ` +
       `other servers kept: ${others.join(', ') || '(none)'}`
   );
   warnOnTimeout(mergedEnv, keptTimeout);
 
   say('');
+  say('! Warning: Re-running install.mjs updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
+  say('  and terminates any currently running background DSH tasks (saved sessions remain resumable via session_id).');
+  say('');
   say('Install finished (standalone mode). Next:');
   say(`  1. Restart Antigravity so it picks up "${SERVER_NAME}".`);
-  say('  2. Run `node selftest.mjs` to verify everything works.');
+  say('  2. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
   say('');
 }
 
@@ -294,14 +320,93 @@ function readOrCreateJson(filePath, fallback, backupIfExists = false) {
   return structuredClone(fallback);
 }
 
+function resolveTimeoutSeconds(prevEntry, legacyEntry) {
+  const hasPrevEntry =
+    (prevEntry && Object.keys(prevEntry).length > 0) ||
+    (legacyEntry && Object.keys(legacyEntry).length > 0);
+  const prevRaw =
+    typeof prevEntry?.timeoutSeconds === 'number' && Number.isFinite(prevEntry.timeoutSeconds)
+      ? prevEntry.timeoutSeconds
+      : typeof legacyEntry?.timeoutSeconds === 'number' && Number.isFinite(legacyEntry.timeoutSeconds)
+        ? legacyEntry.timeoutSeconds
+        : undefined;
+
+  if (KEEP_TIMEOUT && prevRaw !== undefined && prevRaw > 0) {
+    say(`kept existing timeoutSeconds=${prevRaw} (--keep-timeout).`);
+    return prevRaw;
+  }
+  if (prevRaw !== undefined && prevRaw < 0) {
+    return prevRaw;
+  }
+  if (prevRaw !== undefined && prevRaw >= 0) {
+    say(`migrated timeoutSeconds: ${prevRaw} -> ${DEFAULT_AGY_TIMEOUT}`);
+  } else if (hasPrevEntry) {
+    say(`migrated timeoutSeconds: (unset) -> ${DEFAULT_AGY_TIMEOUT}`);
+  }
+  return DEFAULT_AGY_TIMEOUT;
+}
+
+function mergeToolsConfig(prevEntry, legacyEntry) {
+  const hasPrevEntry =
+    (prevEntry && Object.keys(prevEntry).length > 0) ||
+    (legacyEntry && Object.keys(legacyEntry).length > 0);
+  const legacyTools = legacyEntry?.tools && typeof legacyEntry.tools === 'object' ? legacyEntry.tools : {};
+  const prevTools = prevEntry?.tools && typeof prevEntry.tools === 'object' ? prevEntry.tools : {};
+  const mergedBase = { ...legacyTools, ...prevTools };
+  const prevDshRun =
+    mergedBase.dsh_run && typeof mergedBase.dsh_run === 'object' ? mergedBase.dsh_run : {};
+  const prevBg = prevDshRun.background;
+  const nextTools = {
+    ...mergedBase,
+    dsh_run: {
+      ...prevDshRun,
+      background: 'always',
+    },
+  };
+  if (hasPrevEntry && prevBg !== 'always') {
+    say(`migrated tools.dsh_run.background: ${prevBg ?? '(unset)'} -> "always"`);
+  }
+  return nextTools;
+}
+
 function warnOnTimeout(envObj, keptTimeout) {
-  const customTimeout = Number(envObj.DSH_BRIDGE_TIMEOUT);
-  if (Number.isFinite(customTimeout)) {
-    if (customTimeout > MAX_TIMEOUT) {
-      say(`! Note: DSH_BRIDGE_TIMEOUT=${customTimeout}s exceeds the bridge cap of ${MAX_TIMEOUT}s and will be clamped.`);
-    } else if (Number.isFinite(Number(keptTimeout)) && customTimeout > Number(keptTimeout) - 60) {
-      say(`! Warning: DSH_BRIDGE_TIMEOUT=${customTimeout}s is close to mcp_config timeoutSeconds=${keptTimeout}s.`);
+  const settings = resolveEffectiveSettings(dshHome);
+  const rawEnvMax = envNumber(envObj.DSH_BRIDGE_MAX_TIMEOUT, undefined);
+  const effectiveMax =
+    rawEnvMax !== undefined
+      ? clampInt(rawEnvMax, settings.effective.effectiveMaxTimeout, MAX_TIMEOUT, HARD_MAX_TIMEOUT)
+      : settings.effective.effectiveMaxTimeout;
+
+  const rawEnvTimeout = envNumber(envObj.DSH_BRIDGE_TIMEOUT, undefined);
+  if (rawEnvTimeout !== undefined && rawEnvTimeout > effectiveMax) {
+    say(`! Note: DSH_BRIDGE_TIMEOUT=${rawEnvTimeout}s exceeds the bridge cap of ${effectiveMax}s and will be clamped.`);
+  }
+
+  const currentEffectiveTimeout =
+    settings.overrides.defaultTimeout !== undefined
+      ? Math.min(settings.overrides.defaultTimeout, effectiveMax)
+      : rawEnvTimeout !== undefined
+        ? clampInt(rawEnvTimeout, DEFAULT_TIMEOUT, MIN_TIMEOUT, effectiveMax)
+        : settings.effective.defaultTimeout;
+
+  const requiredHostTimeout = currentEffectiveTimeout + 60;
+  const hostTimeout = Number(keptTimeout);
+  if (!Number.isFinite(hostTimeout)) {
+    if (requiredHostTimeout > 180) {
+      say(
+        `! Warning: mcp_config omits timeoutSeconds (host defaults to 180s), below required ${requiredHostTimeout}s ` +
+          `(${currentEffectiveTimeout}s + 60s headroom). Re-run \`node install.mjs\` to migrate to timeoutSeconds: -1.`
+      );
     }
+    return;
+  }
+  if (hostTimeout < 0) return;
+  if (hostTimeout < requiredHostTimeout) {
+    say(
+      `! Warning: mcp_config timeoutSeconds=${hostTimeout}s is below required ${requiredHostTimeout}s ` +
+        `(effective bridge timeout ${currentEffectiveTimeout}s + 60s headroom). ` +
+        'Re-run `node install.mjs` without --keep-timeout to migrate to timeoutSeconds: -1.'
+    );
   }
 }
 

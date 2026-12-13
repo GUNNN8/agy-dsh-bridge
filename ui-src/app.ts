@@ -40,6 +40,56 @@ interface McpItem {
   binaryAvailable: boolean;
 }
 
+interface SnapshotLimits {
+  minTimeout?: number;
+  defaultTimeout?: number;
+  maxTimeout?: number;
+  hardMaxTimeout?: number;
+  startupTimeout?: number;
+  idleTimeout?: number;
+  highEffortMinIdleTimeout?: number;
+  maxConcurrent?: number;
+}
+
+interface ResolvedLimits {
+  minTimeout: number;
+  defaultTimeout: number;
+  maxTimeout: number;
+  hardMaxTimeout: number;
+  startupTimeout: number;
+  idleTimeout: number;
+  highEffortMinIdleTimeout: number;
+  maxConcurrent: number;
+}
+
+interface McpConfigStatus {
+  found?: boolean;
+  path?: string | null;
+  location?: string | null;
+  serverKey?: string | null;
+  configuredTimeout?: number | null;
+  agyTimeout?: number | null;
+  requiredTimeout?: number | null;
+  aligned?: boolean;
+  unlimited?: boolean;
+  backgroundConfigured?: boolean;
+  dshRunBackground?: string | null;
+  warning?: string | null;
+}
+
+interface NormalizedMcpStatus {
+  found: boolean;
+  path: string | null;
+  serverKey: string | null;
+  configuredTimeout: number | null;
+  requiredTimeout: number | null;
+  aligned: boolean;
+  unlimited: boolean;
+  backgroundConfigured: boolean;
+  dshRunBackground: string | null;
+  warning: string | null;
+}
+
 interface Snapshot {
   serverVersion: string;
   dshBinFound: boolean;
@@ -56,11 +106,16 @@ interface Snapshot {
     defaultModel: ModelSelection | null;
     defaultReasoningEffort: string | null;
     defaultTimeout: number;
+    effectiveMaxTimeout?: number;
+    startupTimeout?: number;
+    idleTimeout?: number;
+    maxConcurrent?: number;
     defaultPermissionMode: 'read-only' | 'workspace-write' | 'auto' | 'danger-full-access';
     syncMcp: string[] | '*';
     enableOffice: boolean;
     enableFreeSearch: boolean;
   };
+  limits?: SnapshotLimits;
   webDefaultModel: {
     provider: string;
     model: string;
@@ -79,14 +134,21 @@ interface Snapshot {
     autoReviewInstalled: boolean;
   };
   mcpServers: McpItem[];
-  mcpConfigStatus: {
-    aligned: boolean;
-    agyTimeout: number | null;
-    warning: string | null;
-  };
+  mcpConfigStatus?: McpConfigStatus;
 }
 
 const ALL_EFFORT_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+const DEFAULT_LIMITS: ResolvedLimits = {
+  minTimeout: 10,
+  defaultTimeout: 1800,
+  maxTimeout: 3600,
+  hardMaxTimeout: 7200,
+  startupTimeout: 180,
+  idleTimeout: 1200,
+  highEffortMinIdleTimeout: 1800,
+  maxConcurrent: 3,
+};
 
 const I18N = {
   en: {
@@ -118,8 +180,6 @@ const I18N = {
     colCount: 'Models',
     permHeading: 'Execution & Permission Defaults',
     timeoutLabel: 'Default run timeout (seconds)',
-    timeoutHint: 'Allowed: 10–840 seconds (keeps 60s headroom under Antigravity 900s limit).',
-    timeoutErr: 'Enter a whole number between 10 and 840.',
     permLegend: 'Permission level used when dsh_run omits permission_mode',
     capHeading: 'Capabilities & MCP Sync',
     capEmpty: 'No optional DSH extensions or MCP servers detected in the source profile.',
@@ -138,6 +198,20 @@ const I18N = {
     bridgeProfile: 'Bridge Profile',
     sourceProfile: 'Source Profile',
     defaultModelStat: 'Active Default Model',
+    hostTimeoutStat: 'Host MCP Timeout',
+    hostTimeoutUnlimited: 'Unlimited (-1)',
+    hostTimeoutUnset: 'Host default',
+    hostTimeoutCappedSub: 'timeoutSeconds (capped)',
+    hostBackgroundStat: 'dsh_run Background',
+    hostBackgroundAlways: 'Always (Native)',
+    hostBackgroundOff: 'Not enabled',
+    notDetected: 'Not detected',
+    guardrailsTitle: 'Guardrails:',
+    guardrailsAria: 'Active runtime guardrails',
+    guardrailStartup: 'Startup',
+    guardrailIdle: 'Idle',
+    guardrailConcurrent: 'Max concurrent',
+    off: 'Off',
     found: 'Ready',
     missing: 'Missing',
     credOk: 'Configured',
@@ -186,8 +260,6 @@ const I18N = {
     colCount: '模型数',
     permHeading: '运行超时与默认权限',
     timeoutLabel: '默认单次任务超时（秒）',
-    timeoutHint: '范围 10–840 秒（为 Antigravity 默认 900 秒超时预留 60 秒余量）。',
-    timeoutErr: '请输入 10 到 840 之间的整数。',
     permLegend: '当调用 dsh_run 未指定 permission_mode 时使用的默认权限',
     capHeading: '扩展能力与 MCP 同步',
     capEmpty: '当前源配置中没有检测到可选扩展或 MCP 插件。',
@@ -206,6 +278,20 @@ const I18N = {
     bridgeProfile: '桥接 Profile',
     sourceProfile: '源 Profile',
     defaultModelStat: '当前默认模型',
+    hostTimeoutStat: '宿主超时限制',
+    hostTimeoutUnlimited: '已解除限制 (-1)',
+    hostTimeoutUnset: '使用宿主默认',
+    hostTimeoutCappedSub: 'timeoutSeconds（有限制）',
+    hostBackgroundStat: 'dsh_run 原生后台',
+    hostBackgroundAlways: '已启用 (always)',
+    hostBackgroundOff: '未启用',
+    notDetected: '未检测到',
+    guardrailsTitle: '运行护栏：',
+    guardrailsAria: '当前生效的只读运行护栏',
+    guardrailStartup: '启动看门狗',
+    guardrailIdle: '空闲看门狗',
+    guardrailConcurrent: '全局并发上限',
+    off: '关闭',
     found: '已就绪',
     missing: '未找到',
     credOk: '已配置',
@@ -235,7 +321,112 @@ let initialResultReceived = false;
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.3.0' }, {});
+const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.4.0' }, {});
+
+function numOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function getLimits(snap: Snapshot | null): ResolvedLimits {
+  const lim = snap?.limits;
+  const eff = snap?.effective;
+  const minTimeout = Math.max(1, Math.round(numOr(lim?.minTimeout, DEFAULT_LIMITS.minTimeout)));
+  const maxTimeout = Math.max(
+    minTimeout,
+    Math.round(numOr(lim?.maxTimeout ?? eff?.effectiveMaxTimeout, DEFAULT_LIMITS.maxTimeout)),
+  );
+  const hardMaxTimeout = Math.max(
+    maxTimeout,
+    Math.round(numOr(lim?.hardMaxTimeout, DEFAULT_LIMITS.hardMaxTimeout)),
+  );
+  const defaultTimeout = Math.min(
+    maxTimeout,
+    Math.max(minTimeout, Math.round(numOr(lim?.defaultTimeout, DEFAULT_LIMITS.defaultTimeout))),
+  );
+  const startupTimeout = Math.max(0, Math.round(numOr(lim?.startupTimeout ?? eff?.startupTimeout, DEFAULT_LIMITS.startupTimeout)));
+  const idleTimeout = Math.max(0, Math.round(numOr(lim?.idleTimeout ?? eff?.idleTimeout, DEFAULT_LIMITS.idleTimeout)));
+  const highEffortMinIdleTimeout = Math.max(
+    0,
+    Math.round(numOr(lim?.highEffortMinIdleTimeout, DEFAULT_LIMITS.highEffortMinIdleTimeout)),
+  );
+  const maxConcurrent = Math.max(1, Math.round(numOr(lim?.maxConcurrent ?? eff?.maxConcurrent, DEFAULT_LIMITS.maxConcurrent)));
+  return {
+    minTimeout,
+    defaultTimeout,
+    maxTimeout,
+    hardMaxTimeout,
+    startupTimeout,
+    idleTimeout,
+    highEffortMinIdleTimeout,
+    maxConcurrent,
+  };
+}
+
+function normalizeMcpStatus(raw: McpConfigStatus | null | undefined): NormalizedMcpStatus {
+  const configuredTimeout =
+    typeof raw?.configuredTimeout === 'number' && Number.isFinite(raw.configuredTimeout)
+      ? raw.configuredTimeout
+      : typeof raw?.agyTimeout === 'number' && Number.isFinite(raw.agyTimeout)
+        ? raw.agyTimeout
+        : null;
+  const unlimited = raw?.unlimited === true || (configuredTimeout !== null && configuredTimeout < 0);
+  const dshRunBackground =
+    typeof raw?.dshRunBackground === 'string' && raw.dshRunBackground.trim()
+      ? raw.dshRunBackground.trim()
+      : null;
+  const backgroundConfigured = raw?.backgroundConfigured === true || dshRunBackground === 'always';
+  const cfgPath = raw?.path ?? raw?.location ?? null;
+  const found =
+    typeof raw?.found === 'boolean'
+      ? raw.found
+      : Boolean(cfgPath || configuredTimeout !== null || dshRunBackground !== null);
+  const aligned = unlimited ? true : raw?.aligned !== false;
+  const requiredTimeout =
+    typeof raw?.requiredTimeout === 'number' && Number.isFinite(raw.requiredTimeout)
+      ? raw.requiredTimeout
+      : null;
+  const warning = typeof raw?.warning === 'string' && raw.warning.trim() ? raw.warning.trim() : null;
+  return {
+    found,
+    path: cfgPath,
+    serverKey: raw?.serverKey ?? null,
+    configuredTimeout,
+    requiredTimeout,
+    aligned,
+    unlimited,
+    backgroundConfigured,
+    dshRunBackground,
+    warning,
+  };
+}
+
+function formatTimeoutHint(limits: ResolvedLimits): string {
+  const defaultMins = Math.round(limits.defaultTimeout / 60);
+  const stdMax = DEFAULT_LIMITS.maxTimeout;
+  const hasCustomCap = limits.maxTimeout !== stdMax;
+  if (lang === 'zh') {
+    const capPart = hasCustomCap
+      ? `，当前上限 ${limits.maxTimeout}s`
+      : '';
+    return `默认 ${limits.defaultTimeout}s（${defaultMins} 分钟），常规范围 ${limits.minTimeout}–${stdMax}s${capPart}（原生后台执行不阻塞主代理，可通过 DSH_BRIDGE_MAX_TIMEOUT 最高放宽至 ${limits.hardMaxTimeout}s）。`;
+  }
+  const capPart = hasCustomCap ? `; active cap: ${limits.maxTimeout}s` : '';
+  return `Default: ${limits.defaultTimeout}s (${defaultMins} min). Standard range: ${limits.minTimeout}–${stdMax}s${capPart} (native background runs do not block the main agent; raise up to ${limits.hardMaxTimeout}s via DSH_BRIDGE_MAX_TIMEOUT).`;
+}
+
+function formatTimeoutErr(min: number, max: number): string {
+  return lang === 'zh'
+    ? `请输入 ${min} 到 ${max} 之间的整数。`
+    : `Enter a whole number between ${min} and ${max}.`;
+}
+
+function syncTimeoutControls(limits: ResolvedLimits) {
+  const input = el<HTMLInputElement>('default-timeout');
+  input.min = String(limits.minTimeout);
+  input.max = String(limits.maxTimeout);
+  input.placeholder = String(limits.defaultTimeout);
+  el('hint-default-timeout').textContent = formatTimeoutHint(limits);
+}
 
 function applyThemeFromContext(ctx: ReturnType<App['getHostContext']>) {
   if (!ctx) return;
@@ -292,7 +483,7 @@ function applyStaticTranslations() {
   el('col-count').textContent = t.colCount;
   el('perm-heading').textContent = t.permHeading;
   el('lbl-default-timeout').textContent = t.timeoutLabel;
-  el('hint-default-timeout').textContent = t.timeoutHint;
+  syncTimeoutControls(getLimits(currentSnapshot));
   el('legend-perm').textContent = t.permLegend;
   el('cap-heading').textContent = t.capHeading;
   el('lbl-enable-office').textContent = t.officeLabel;
@@ -304,14 +495,20 @@ function applyStaticTranslations() {
   el('reset-btn').textContent = t.resetBtn;
 }
 
-function addHealthItem(parent: HTMLElement, label: string, badgeText: string, ok: boolean, sub?: string | null) {
+function addHealthItem(
+  parent: HTMLElement,
+  label: string,
+  badgeText: string,
+  tone: 'ok' | 'warn' | 'neutral',
+  sub?: string | null,
+) {
   const wrap = document.createElement('div');
   wrap.className = 'health-item';
   const dt = document.createElement('dt');
   dt.textContent = label;
   const dd = document.createElement('dd');
   const badge = document.createElement('span');
-  badge.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
+  badge.className = tone === 'ok' ? 'badge badge-ok' : tone === 'warn' ? 'badge badge-warn' : 'badge';
   badge.textContent = badgeText;
   dd.appendChild(badge);
   if (sub) {
@@ -322,6 +519,161 @@ function addHealthItem(parent: HTMLElement, label: string, badgeText: string, ok
   }
   wrap.append(dt, dd);
   parent.appendChild(wrap);
+}
+
+function renderGuardrailsStrip(limits: ResolvedLimits) {
+  const t = I18N[lang];
+  const strip = el('guardrails-strip');
+  strip.replaceChildren();
+  strip.setAttribute('aria-label', t.guardrailsAria);
+
+  const title = document.createElement('span');
+  title.className = 'guardrails-title';
+  title.textContent = t.guardrailsTitle;
+  strip.appendChild(title);
+
+  const addKv = (label: string, value: string, meta?: string) => {
+    const item = document.createElement('span');
+    item.className = 'guardrail-kv';
+    const lbl = document.createElement('span');
+    lbl.textContent = label;
+    const val = document.createElement('span');
+    val.className = 'guardrail-val';
+    val.textContent = value;
+    item.append(lbl, val);
+    if (meta) {
+      const m = document.createElement('span');
+      m.className = 'guardrail-meta';
+      m.textContent = meta;
+      item.appendChild(m);
+    }
+    strip.appendChild(item);
+  };
+
+  addKv(t.guardrailStartup, limits.startupTimeout > 0 ? `${limits.startupTimeout}s` : t.off);
+  if (limits.idleTimeout > 0) {
+    const highMeta =
+      limits.idleTimeout < limits.highEffortMinIdleTimeout
+        ? lang === 'zh'
+          ? `（xhigh/max 自动 >=${limits.highEffortMinIdleTimeout}s）`
+          : `(xhigh/max >=${limits.highEffortMinIdleTimeout}s)`
+        : undefined;
+    addKv(t.guardrailIdle, `${limits.idleTimeout}s`, highMeta);
+  } else {
+    addKv(t.guardrailIdle, t.off);
+  }
+  addKv(t.guardrailConcurrent, String(limits.maxConcurrent));
+}
+
+function getActiveReasoningEffort(snap: Snapshot | null): string | null {
+  const select = el<HTMLSelectElement>('default-effort');
+  if (select && !select.disabled && select.value.trim()) {
+    return select.value.trim();
+  }
+  if (!snap) return null;
+  if (!selectedDefaultModel) {
+    return snap.webDefaultModel?.reasoningEffort ?? snap.defaultModel?.reasoningEffort ?? null;
+  }
+  const { model } = findModelInfo(snap, selectedDefaultModel);
+  return model?.defaultEffort ?? null;
+}
+
+function updateIdleWatchdogNote() {
+  const noteEl = el('note-timeout-idle');
+  if (!currentSnapshot) {
+    noteEl.hidden = true;
+    noteEl.textContent = '';
+    return;
+  }
+  const limits = getLimits(currentSnapshot);
+  if (limits.idleTimeout <= 0) {
+    noteEl.hidden = false;
+    noteEl.textContent =
+      lang === 'zh'
+        ? '提示：当前空闲看门狗已关闭（DSH_BRIDGE_IDLE_TIMEOUT=0），任务仅受单次总超时约束。'
+        : 'Note: Idle watchdog is off (DSH_BRIDGE_IDLE_TIMEOUT=0); runs are bounded by the total timeout.';
+    return;
+  }
+
+  const input = el<HTMLInputElement>('default-timeout');
+  const raw = input.value.trim();
+  const n = Number(raw);
+  if (raw === '' || !Number.isFinite(n) || n < limits.minTimeout || n > limits.maxTimeout) {
+    noteEl.hidden = true;
+    noteEl.textContent = '';
+    return;
+  }
+
+  const effort = getActiveReasoningEffort(currentSnapshot);
+  const isHighEffort = effort === 'xhigh' || effort === 'max';
+  const effectiveIdle = isHighEffort
+    ? Math.max(limits.idleTimeout, limits.highEffortMinIdleTimeout)
+    : limits.idleTimeout;
+
+  if (n <= effectiveIdle) {
+    noteEl.hidden = false;
+    if (isHighEffort && effectiveIdle > limits.idleTimeout) {
+      noteEl.textContent =
+        lang === 'zh'
+          ? `提示：${effort} 思考深度下空闲看门狗为 ${effectiveIdle}s，在当前任务时长（${Math.round(n)}s）下空闲看门狗自然关闭。`
+          : `Note: Idle watchdog (${effectiveIdle}s for ${effort}) is >= ${Math.round(n)}s, so it stays naturally off at this duration.`;
+    } else {
+      noteEl.textContent =
+        lang === 'zh'
+          ? `提示：空闲看门狗为 ${effectiveIdle}s，在当前任务时长（${Math.round(n)}s）下空闲看门狗自然关闭。`
+          : `Note: Idle watchdog (${effectiveIdle}s) is >= ${Math.round(n)}s, so it stays naturally off at this duration.`;
+    }
+  } else {
+    noteEl.hidden = true;
+    noteEl.textContent = '';
+  }
+}
+
+function formatHostAlerts(mcp: NormalizedMcpStatus, defaultTimeout: number): { warning: string | null; upgradeHint: string | null } {
+  if (!mcp.unlimited && !mcp.aligned) {
+    if (mcp.configuredTimeout !== null) {
+      const below = mcp.configuredTimeout < defaultTimeout;
+      const warning =
+        lang === 'zh'
+          ? below
+            ? `宿主 mcp_config.json 中的 timeoutSeconds（${mcp.configuredTimeout}s）低于当前默认超时（${defaultTimeout}s），Antigravity 可能提前中断任务。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。`
+            : `宿主 mcp_config.json 中的 timeoutSeconds（${mcp.configuredTimeout}s）相对当前默认超时（${defaultTimeout}s）余量不足，Antigravity 可能提前中断任务。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。`
+          : below
+            ? `Host mcp_config.json timeoutSeconds (${mcp.configuredTimeout}s) is below the current default timeout (${defaultTimeout}s); Antigravity may abort runs early. Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".`
+            : `Host mcp_config.json timeoutSeconds (${mcp.configuredTimeout}s) leaves insufficient headroom for the current default timeout (${defaultTimeout}s); Antigravity may abort runs early. Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".`;
+      return { warning, upgradeHint: null };
+    }
+    const warning =
+      mcp.warning ||
+      (lang === 'zh'
+        ? '宿主 mcp_config.json 超时配置与当前默认超时未对齐。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。'
+        : 'Host mcp_config.json timeout is not aligned with the current default timeout. Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".');
+    return { warning, upgradeHint: null };
+  }
+
+  if (mcp.found && (!mcp.backgroundConfigured || !mcp.unlimited)) {
+    let upgradeHint: string;
+    if (mcp.unlimited && !mcp.backgroundConfigured) {
+      upgradeHint =
+        lang === 'zh'
+          ? '升级提示：宿主超时已解除限制（-1），但 dsh_run 原生后台模式尚未配置为 "always"。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。'
+          : 'Upgrade tip: Host timeout is unlimited (-1), but dsh_run native background mode is not set to "always". Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".';
+    } else if (!mcp.unlimited && mcp.backgroundConfigured) {
+      const cur = mcp.configuredTimeout !== null ? `${mcp.configuredTimeout}s` : lang === 'zh' ? '未设置' : 'unset';
+      upgradeHint =
+        lang === 'zh'
+          ? `升级提示：dsh_run 原生后台模式已启用，但宿主 timeoutSeconds 仍受限（${cur}）。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。`
+          : `Upgrade tip: Native background mode is active, while host timeoutSeconds is still limited (${cur}). Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".`;
+    } else {
+      upgradeHint =
+        lang === 'zh'
+          ? '升级提示：宿主 mcp_config.json 尚未迁移至 v0.4.0 原生后台配置。建议重跑 node install.mjs 以迁移至 timeoutSeconds: -1 + background: "always"。'
+          : 'Upgrade tip: Host mcp_config.json has not migrated to v0.4.0 native background settings yet. Re-run node install.mjs to migrate to timeoutSeconds: -1 + background: "always".';
+    }
+    return { warning: null, upgradeHint };
+  }
+
+  return { warning: null, upgradeHint: null };
 }
 
 function findModelInfo(snap: Snapshot, sel: ModelSelection): { provider: ProviderInfo | null; model: ModelInfo | null } {
@@ -497,6 +849,7 @@ function chooseModel(sel: ModelSelection | null) {
   updatePickerSummary(currentSnapshot);
   renderEffortSelect(currentSnapshot);
   renderModelPickerList(currentSnapshot);
+  updateIdleWatchdogNote();
   setPickerOpen(false);
   el<HTMLButtonElement>('model-picker-trigger').focus();
 }
@@ -509,28 +862,82 @@ function renderSnapshot(snap: Snapshot, preserveDraftSelection = false) {
   }
 
   const t = I18N[lang];
+  const limits = getLimits(snap);
+  const mcp = normalizeMcpStatus(snap.mcpConfigStatus);
   applyStaticTranslations();
 
   const health = el('health-grid');
   health.replaceChildren();
-  addHealthItem(health, t.dshCli, snap.dshBinFound ? t.found : t.missing, snap.dshBinFound, snap.dshBinPath);
-  addHealthItem(health, t.bridgeProfile, snap.bridgeProfileReady ? t.found : t.missing, snap.bridgeProfileReady, snap.bridgeProfileName);
-  addHealthItem(health, t.sourceProfile, snap.webPatchFound ? t.found : t.missing, snap.webPatchFound, snap.webProfile);
+  addHealthItem(health, t.dshCli, snap.dshBinFound ? t.found : t.missing, snap.dshBinFound ? 'ok' : 'warn', snap.dshBinPath);
+  addHealthItem(health, t.bridgeProfile, snap.bridgeProfileReady ? t.found : t.missing, snap.bridgeProfileReady ? 'ok' : 'warn', snap.bridgeProfileName);
+  addHealthItem(health, t.sourceProfile, snap.webPatchFound ? t.found : t.missing, snap.webPatchFound ? 'ok' : 'warn', snap.webProfile);
   addHealthItem(
     health,
     t.defaultModelStat,
     `${snap.defaultModel.provider}/${snap.defaultModel.model}`,
-    true,
+    'ok',
     snap.defaultModel.reasoningEffort ? `effort=${snap.defaultModel.reasoningEffort}` : null,
   );
 
+  // Host MCP timeout status
+  if (mcp.unlimited) {
+    addHealthItem(health, t.hostTimeoutStat, t.hostTimeoutUnlimited, 'ok', 'timeoutSeconds: -1');
+  } else if (mcp.found) {
+    if (mcp.configuredTimeout !== null) {
+      const req = mcp.requiredTimeout ?? snap.effective.defaultTimeout;
+      const sub = mcp.aligned
+        ? t.hostTimeoutCappedSub
+        : lang === 'zh'
+          ? `需 >= ${req}s 或 -1`
+          : `Needs >= ${req}s or -1`;
+      addHealthItem(
+        health,
+        t.hostTimeoutStat,
+        `${mcp.configuredTimeout}s`,
+        mcp.aligned ? 'ok' : 'warn',
+        sub,
+      );
+    } else {
+      addHealthItem(health, t.hostTimeoutStat, t.hostTimeoutUnset, 'warn', 'timeoutSeconds');
+    }
+  } else {
+    addHealthItem(health, t.hostTimeoutStat, t.notDetected, 'neutral', 'mcp_config.json');
+  }
+
+  // Host dsh_run native background status
+  if (mcp.backgroundConfigured) {
+    addHealthItem(health, t.hostBackgroundStat, t.hostBackgroundAlways, 'ok', 'tools.dsh_run.background');
+  } else if (mcp.found) {
+    addHealthItem(
+      health,
+      t.hostBackgroundStat,
+      mcp.dshRunBackground || t.hostBackgroundOff,
+      'warn',
+      'tools.dsh_run.background',
+    );
+  } else {
+    addHealthItem(health, t.hostBackgroundStat, t.notDetected, 'neutral', 'tools.dsh_run.background');
+  }
+
+  renderGuardrailsStrip(limits);
+
+  const alerts = formatHostAlerts(mcp, snap.effective.defaultTimeout);
   const warnBox = el('timeout-warning');
-  if (snap.mcpConfigStatus.warning) {
+  if (alerts.warning) {
     warnBox.hidden = false;
-    warnBox.textContent = snap.mcpConfigStatus.warning;
+    warnBox.textContent = alerts.warning;
   } else {
     warnBox.hidden = true;
     warnBox.textContent = '';
+  }
+
+  const upgradeBox = el('host-upgrade-hint');
+  if (alerts.upgradeHint) {
+    upgradeBox.hidden = false;
+    upgradeBox.textContent = alerts.upgradeHint;
+  } else {
+    upgradeBox.hidden = true;
+    upgradeBox.textContent = '';
   }
 
   updatePickerSummary(snap);
@@ -617,7 +1024,9 @@ function renderSnapshot(snap: Snapshot, preserveDraftSelection = false) {
   }
 
   // Timeout & Permission radio options
+  syncTimeoutControls(limits);
   el<HTMLInputElement>('default-timeout').value = String(snap.effective.defaultTimeout);
+  updateIdleWatchdogNote();
   const permRoot = el('perm-options');
   permRoot.replaceChildren();
   const modes: Array<Snapshot['effective']['defaultPermissionMode']> = [
@@ -729,11 +1138,13 @@ function validateProfileInput(): boolean {
 function validateTimeoutInput(): boolean {
   const input = el<HTMLInputElement>('default-timeout');
   const errEl = el('err-default-timeout');
-  const n = Number(input.value);
-  const ok = Number.isInteger(n) && n >= 10 && n <= 840;
+  const limits = getLimits(currentSnapshot);
+  const raw = input.value.trim();
+  const n = Number(raw);
+  const ok = raw !== '' && Number.isInteger(n) && n >= limits.minTimeout && n <= limits.maxTimeout;
   input.setAttribute('aria-invalid', ok ? 'false' : 'true');
   errEl.hidden = ok;
-  errEl.textContent = ok ? '' : textFor('timeoutErr');
+  errEl.textContent = ok ? '' : formatTimeoutErr(limits.minTimeout, limits.maxTimeout);
   return ok;
 }
 
@@ -819,6 +1230,7 @@ document.addEventListener('click', (e) => {
 el<HTMLSelectElement>('default-effort').addEventListener('change', () => {
   const v = el<HTMLSelectElement>('default-effort').value.trim();
   selectedEffortValue = v || null;
+  updateIdleWatchdogNote();
 });
 
 el<HTMLInputElement>('web-profile').addEventListener('blur', validateProfileInput);
@@ -827,10 +1239,14 @@ el<HTMLInputElement>('web-profile').addEventListener('input', () => {
   el('err-web-profile').hidden = true;
 });
 
-el<HTMLInputElement>('default-timeout').addEventListener('blur', validateTimeoutInput);
+el<HTMLInputElement>('default-timeout').addEventListener('blur', () => {
+  validateTimeoutInput();
+  updateIdleWatchdogNote();
+});
 el<HTMLInputElement>('default-timeout').addEventListener('input', () => {
   el('default-timeout').setAttribute('aria-invalid', 'false');
   el('err-default-timeout').hidden = true;
+  updateIdleWatchdogNote();
 });
 
 el<HTMLInputElement>('sync-all-mcp').addEventListener('change', () => {
@@ -846,8 +1262,12 @@ el<HTMLInputElement>('sync-all-mcp').addEventListener('change', () => {
 
 el('lang-toggle').addEventListener('click', () => {
   const draft = currentSnapshot ? collectPayload() : null;
+  const timeoutRaw = el<HTMLInputElement>('default-timeout').value.trim();
+  const hadTimeoutErr = !el('err-default-timeout').hidden;
+  const hadProfileErr = !el('err-web-profile').hidden;
   lang = lang === 'zh' ? 'en' : 'zh';
   if (currentSnapshot && draft) {
+    const parsedTimeout = timeoutRaw !== '' ? Number(timeoutRaw) : Number.NaN;
     const nextSnap: Snapshot = {
       ...currentSnapshot,
       effective: {
@@ -856,8 +1276,8 @@ el('lang-toggle').addEventListener('click', () => {
         primaryProvider: (draft.primaryProvider as string | null) ?? null,
         defaultModel: selectedDefaultModel,
         defaultReasoningEffort: selectedEffortValue,
-        defaultTimeout: Number.isFinite(Number(draft.defaultTimeout))
-          ? Number(draft.defaultTimeout)
+        defaultTimeout: Number.isFinite(parsedTimeout)
+          ? parsedTimeout
           : currentSnapshot.effective.defaultTimeout,
         defaultPermissionMode: draft.defaultPermissionMode as Snapshot['effective']['defaultPermissionMode'],
         enableOffice: typeof draft.enableOffice === 'boolean' ? draft.enableOffice : currentSnapshot.effective.enableOffice,
@@ -867,6 +1287,8 @@ el('lang-toggle').addEventListener('click', () => {
       },
     };
     renderSnapshot(nextSnap, true);
+    if (hadTimeoutErr) validateTimeoutInput();
+    if (hadProfileErr) validateProfileInput();
   } else {
     applyStaticTranslations();
   }

@@ -10,7 +10,11 @@
 //   DSH_BRIDGE_PROVIDER        optional primary query provider (default: DSH default provider)
 //   DSH_BRIDGE_MODEL           optional default model override ("provider/model")
 //   DSH_BRIDGE_EFFORT          optional default reasoning effort override
-//   DSH_BRIDGE_TIMEOUT         default per-task timeout in seconds (default 600, max 840)
+//   DSH_BRIDGE_TIMEOUT         default per-task timeout in seconds (default 1800, max 3600 or DSH_BRIDGE_MAX_TIMEOUT)
+//   DSH_BRIDGE_MAX_TIMEOUT     advanced upper cap for per-task timeout in seconds (3600..7200, default 3600)
+//   DSH_BRIDGE_STARTUP_TIMEOUT startup watchdog in seconds (10..600, 0 to disable, default 180)
+//   DSH_BRIDGE_IDLE_TIMEOUT    idle watchdog in seconds (60..3600, 0 to disable, default 1200; >=1800 for xhigh/max)
+//   DSH_BRIDGE_MAX_CONCURRENT  max concurrent dsh_run tasks (1..5, default 3)
 //   DSH_BRIDGE_PERMISSION_MODE default permission mode (default: read-only)
 //   DSH_BRIDGE_SYNC_MCP        comma-separated MCP ids from web profile, or '*' (default: none)
 //   DSH_BRIDGE_OFFICE          '0'/'false' to disable built-in Office suite mounting
@@ -20,15 +24,20 @@
 //
 // stdout carries only JSON-RPC; everything diagnostic goes to stderr.
 
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  cleanupStaleTempPatches,
   clearModelCache,
   collectCatalogSecrets,
+  ensureBridgeTmpDir,
+  getBridgeTmpDir,
   listAvailableProfiles,
+  profileAllowsEarlyPatchCleanup,
   resolveCatalog,
   resolveSelection,
   sanitizeError,
@@ -42,6 +51,9 @@ import {
 } from './lib/constants.mjs';
 import { resolveDshBin, resolveDshBinOptional } from './lib/dsh-bin.mjs';
 import {
+  DEFAULT_TIMEOUT,
+  HARD_MAX_TIMEOUT,
+  HIGH_EFFORT_MIN_IDLE_TIMEOUT,
   MAX_TIMEOUT,
   MIN_TIMEOUT,
   PERMISSION_MODES,
@@ -67,11 +79,13 @@ const DSH_HOME = getDshHome();
 const PROGRESS_HEARTBEAT_MS = 15_000;
 const MAX_TOOL_CALL_SUMMARIES = 500;
 const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
+const PIDFILE_NAME = 'running-children.json';
 
 const INSTRUCTIONS = [
   'agy-dsh-bridge connects Antigravity to DSH (DeepSeekRuntime, headless) and its configured model providers.',
   'Only invoke dsh_run or dsh_list_models when the user explicitly asks to ask DSH, offload to DSH/DeepSeek, or cross-check with DSH.',
   'Use dsh_list_models to inspect available models across configured providers and the current default model.',
+  'In Antigravity, dsh_run executes natively in the background: submitting returns a background task ID immediately so you can continue other work, and results arrive automatically via completion notification. Do NOT poll and do NOT re-submit the same task; use manage_task only to inspect live progress or cancel.',
   'Always pass cwd=<active workspace path> when the user has an open project workspace; pass session_id with the same cwd to continue a DSH session.',
 ].join(' ');
 
@@ -103,6 +117,7 @@ function buildToolsList() {
       description:
         'Run one task on DSH (DeepSeekRuntime, headless) and return its final answer. ' +
         'Only call when the user explicitly asks to use DSH / DeepSeek / cross-check with DSH. ' +
+        'In Antigravity, dsh_run runs natively in the background: it returns a background task ID immediately so you can continue other work, and the result is delivered automatically via completion notification — do NOT poll and do NOT re-submit duplicate tasks; use manage_task to check progress or cancel. ' +
         'Defaults to the current default model in DSH profile; pass model (either "provider/model" or bare "model") and optional reasoning_effort to override. ' +
         'In the default read-only mode DSH cannot modify files. The result header carries session_id for continuation.',
       inputSchema: {
@@ -142,8 +157,8 @@ function buildToolsList() {
           timeout_seconds: {
             type: 'number',
             minimum: MIN_TIMEOUT,
-            maximum: MAX_TIMEOUT,
-            description: `Kill the DSH process after this many seconds. Default ${effective.defaultTimeout}, max ${MAX_TIMEOUT}.`,
+            maximum: effective.effectiveMaxTimeout,
+            description: `Kill the DSH process after this many seconds. Default ${effective.defaultTimeout}, max ${effective.effectiveMaxTimeout}.`,
           },
         },
         required: ['task'],
@@ -240,8 +255,13 @@ let buffer = '';
 let clientSupportsRoots = false;
 let cachedRootDir = null;
 let nextServerReqId = 1;
+let shuttingDown = false;
 const activeRuns = new Map(); // requestId -> runState
+const activeSessions = new Map(); // sessionId -> runSummary
+const activeFingerprints = new Map(); // sha256(task.trim() + '\0' + cwd) -> runSummary
+const liveChildPids = new Set(); // pids currently alive owned by this process
 const pendingClientRequests = new Map(); // id -> { resolve, timer }
+let pidfileQueue = Promise.resolve();
 
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
@@ -258,15 +278,22 @@ process.on('SIGINT', () => shutdown());
 process.on('SIGTERM', () => shutdown());
 
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const pending of pendingClientRequests.values()) {
     clearTimeout(pending.timer);
   }
   pendingClientRequests.clear();
   for (const run of activeRuns.values()) {
+    if (typeof run.clearWatchdogs === 'function') run.clearWatchdogs();
     if (run.child && !run.child.killed) killTree(run.child);
     safeUnlink(run.patchFile);
   }
   activeRuns.clear();
+  activeSessions.clear();
+  activeFingerprints.clear();
+  liveChildPids.clear();
+  removeOwnedPidfileEntriesSync(DSH_HOME, process.pid);
   process.exit(0);
 }
 
@@ -410,10 +437,15 @@ function handleResourcesRead(params) {
 function handleCancelled(params) {
   const reqId = params.requestId;
   if (reqId === undefined || reqId === null) return;
-  const run = activeRuns.get(reqId) ?? activeRuns.get(String(reqId));
+  const run =
+    activeRuns.get(reqId) ??
+    activeRuns.get(String(reqId)) ??
+    (typeof reqId === 'string' && /^\d+$/.test(reqId) ? activeRuns.get(Number(reqId)) : undefined);
   if (!run) return;
   run.cancelled = true;
   run.cancelReason = typeof params.reason === 'string' && params.reason.trim() ? params.reason.trim() : 'cancelled by client';
+  if (!run.terminationTrigger) run.terminationTrigger = 'cancelled';
+  if (typeof run.clearWatchdogs === 'function') run.clearWatchdogs();
   log(`cancelling request id=${String(reqId)} (${run.cancelReason})`);
   if (run.child && !run.child.killed) killTree(run.child);
 }
@@ -518,13 +550,58 @@ async function handleListModels(args) {
   return { content: [{ type: 'text', text }], structuredContent };
 }
 
+function computeRunFingerprint(task, cwd) {
+  const normalizedCwd = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
+  return createHash('sha256').update(`${task.trim()}\0${normalizedCwd}`).digest('hex');
+}
+
+function computeWatchdogConfig({ timeout, startupTimeout, idleTimeout, reasoningEffort }) {
+  const startupActive = startupTimeout > 0 && startupTimeout < timeout;
+  const effectiveStartupTimeout = startupActive ? startupTimeout : 0;
+
+  const isHighEffort = reasoningEffort === 'xhigh' || reasoningEffort === 'max';
+  const boostedIdle = idleTimeout > 0 && isHighEffort ? Math.max(idleTimeout, HIGH_EFFORT_MIN_IDLE_TIMEOUT) : idleTimeout;
+
+  let idleMode;
+  let effectiveIdleTimeout;
+  if (boostedIdle <= 0) {
+    idleMode = 'off';
+    effectiveIdleTimeout = 0;
+  } else if (boostedIdle >= timeout) {
+    idleMode = 'off_ge_timeout';
+    effectiveIdleTimeout = 0;
+  } else {
+    idleMode = 'active';
+    effectiveIdleTimeout = boostedIdle;
+  }
+
+  return {
+    startupActive,
+    effectiveStartupTimeout,
+    idleMode,
+    effectiveIdleTimeout,
+    baseIdleTimeout: idleTimeout,
+    boostedIdleTimeout: boostedIdle,
+  };
+}
+
+function deriveTerminationReason(run, ok) {
+  if (run.terminationTrigger === 'cancelled' || run.cancelled) return 'cancelled';
+  if (run.terminationTrigger === 'startup_timeout' || run.startupTimedOut) return 'startup_timeout';
+  if (run.terminationTrigger === 'idle_timeout' || run.idleTimedOut) return 'idle_timeout';
+  if (run.terminationTrigger === 'timed_out' || run.timedOut) return 'timed_out';
+  if (ok) return 'completed';
+  return 'error';
+}
+
 async function handleRun(args, requestId, progressToken) {
-  const problems = validateRunArgs(args);
+  const settings = resolveEffectiveSettings(DSH_HOME);
+  const effectiveMaxTimeout = settings.effective.effectiveMaxTimeout;
+  const problems = validateRunArgs(args, effectiveMaxTimeout);
   if (problems.length) {
     return { content: [{ type: 'text', text: `Invalid arguments:\n- ${problems.join('\n- ')}` }], isError: true };
   }
 
-  const settings = resolveEffectiveSettings(DSH_HOME);
   const ctx = {
     dshHome: DSH_HOME,
     webProfile: settings.effective.webProfile,
@@ -543,12 +620,22 @@ async function handleRun(args, requestId, progressToken) {
   catalog = resolved.catalog;
 
   const resolvedCwd = args.cwd ? path.resolve(String(args.cwd)) : await resolveDefaultCwd();
+  const timeout = clampInt(args.timeout_seconds, settings.effective.defaultTimeout, MIN_TIMEOUT, effectiveMaxTimeout);
+  const watchdog = computeWatchdogConfig({
+    timeout,
+    startupTimeout: settings.effective.startupTimeout,
+    idleTimeout: settings.effective.idleTimeout,
+    reasoningEffort: resolved.reasoningEffort,
+  });
+
   const options = {
     task: String(args.task),
     cwd: resolvedCwd,
-    sessionId: args.session_id ? String(args.session_id) : undefined,
+    sessionId: args.session_id ? String(args.session_id).trim() : undefined,
     permissionMode: args.permission_mode || settings.effective.defaultPermissionMode || 'read-only',
-    timeout: clampInt(args.timeout_seconds, settings.effective.defaultTimeout, MIN_TIMEOUT, MAX_TIMEOUT),
+    timeout,
+    effectiveMaxTimeout,
+    watchdog,
     provider: resolved.provider,
     model: resolved.model,
     reasoningEffort: resolved.reasoningEffort,
@@ -565,29 +652,162 @@ async function handleRun(args, requestId, progressToken) {
     };
   }
 
-  let patchFile;
-  try {
-    patchFile = await writeTempPatch(catalog, options, DSH_HOME);
-  } catch (err) {
-    return { content: [{ type: 'text', text: `agy-dsh-bridge could not build runtime patch: ${err?.message ?? err}` }], isError: true };
+  // 1. Global concurrency cap (reject immediately without queueing)
+  if (activeRuns.size >= settings.effective.maxConcurrent) {
+    const now = Date.now();
+    const runningLines = [...activeRuns.values()].map((r, idx) => {
+      const elapsedSec = Math.max(0, Math.floor((now - r.startedAt) / 1000));
+      const sid = r.sessionId || '(starting)';
+      return `${idx + 1}. cwd=${r.cwd} · session_id=${sid} · elapsed=${elapsedSec}s · model=${r.provider}/${r.model}`;
+    });
+    const text = [
+      `Concurrency limit reached (${activeRuns.size}/${settings.effective.maxConcurrent} dsh_run tasks running). Request rejected without queueing.`,
+      'Currently running tasks:',
+      ...runningLines,
+      'Wait for one of the running background tasks to finish (its completion notification will arrive automatically) before retrying.',
+    ].join('\n');
+    return { content: [{ type: 'text', text }], isError: true };
   }
 
-  let run;
+  // 2. Per-session lock
+  if (options.sessionId && activeSessions.has(options.sessionId)) {
+    const existing = activeSessions.get(options.sessionId);
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - existing.startedAt) / 1000));
+    const text =
+      `Session "${options.sessionId}" already has an active dsh_run in progress ` +
+      `(cwd=${existing.cwd}, model=${existing.provider}/${existing.model}, elapsed=${elapsedSec}s). ` +
+      'Concurrent execution on the same session_id is blocked; wait for its completion notification before continuing.';
+    return { content: [{ type: 'text', text }], isError: true };
+  }
+
+  // 3. Duplicate submission guard (only for new sessions without session_id)
+  const fingerprint = options.sessionId ? null : computeRunFingerprint(options.task, options.cwd);
+  if (fingerprint && activeFingerprints.has(fingerprint)) {
+    const existing = activeFingerprints.get(fingerprint);
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - existing.startedAt) / 1000));
+    const sidPart = existing.sessionId ? `session_id=${existing.sessionId}` : 'session_id=(starting)';
+    const text =
+      `Duplicate dsh_run rejected: an identical (task, cwd) task is already running in the background ` +
+      `(cwd=${existing.cwd}, ${sidPart}, model=${existing.provider}/${existing.model}, elapsed=${elapsedSec}s). ` +
+      'Do not re-submit; wait for the native background completion notification (or inspect progress with manage_task).';
+    return { content: [{ type: 'text', text }], isError: true };
+  }
+
+  // Reserve locks synchronously before any async patch write / spawn
+  const startedAt = Date.now();
+  const runKey = requestId !== undefined && requestId !== null ? requestId : Symbol('run');
+  const runSummary = {
+    requestId,
+    cwd: options.cwd,
+    sessionId: options.sessionId || null,
+    provider: options.provider,
+    model: options.model,
+    startedAt,
+  };
+  const runState = {
+    ...runSummary,
+    child: null,
+    patchFile: null,
+    registeredSessionIds: new Set(),
+    clearWatchdogs: null,
+    cancelled: false,
+    cancelReason: null,
+    terminationTrigger: null,
+    sessionReceived: false,
+    session: undefined,
+    final: undefined,
+    errorEvent: undefined,
+    toolCalls: [],
+    totalToolCalls: 0,
+    lastTurn: 0,
+    unparsed: '',
+    stderr: '',
+    timedOut: false,
+    idleTimedOut: false,
+    startupTimedOut: false,
+    lastStdoutEventAt: startedAt,
+    lastEventAgeSec: null,
+    spawnError: null,
+    timeout,
+    watchdog,
+  };
+
+  activeRuns.set(runKey, runState);
+  if (options.sessionId) {
+    activeSessions.set(options.sessionId, runSummary);
+    runState.registeredSessionIds.add(options.sessionId);
+  }
+  if (fingerprint) {
+    activeFingerprints.set(fingerprint, runSummary);
+  }
+
+  let patchFile = null;
+  let run = null;
   try {
-    run = await runDsh(options, patchFile, requestId, progressToken);
-  } catch (err) {
-    safeUnlink(patchFile);
-    return { content: [{ type: 'text', text: `agy-dsh-bridge could not start DSH: ${err?.message ?? err}` }], isError: true };
+    try {
+      patchFile = await writeTempPatch(catalog, options, DSH_HOME);
+      runState.patchFile = patchFile;
+    } catch (err) {
+      return { content: [{ type: 'text', text: `agy-dsh-bridge could not build runtime patch: ${err?.message ?? err}` }], isError: true };
+    }
+
+    if (runState.cancelled) {
+      run = {
+        session: undefined,
+        final: undefined,
+        errorEvent: undefined,
+        toolCalls: [],
+        totalToolCalls: 0,
+        unparsed: '',
+        stderr: '',
+        code: null,
+        signal: null,
+        timedOut: false,
+        idleTimedOut: false,
+        startupTimedOut: false,
+        cancelled: true,
+        cancelReason: runState.cancelReason,
+        terminationTrigger: 'cancelled',
+        lastEventAgeSec: null,
+        spawnError: null,
+        timeout,
+        watchdog,
+      };
+    } else {
+      try {
+        run = await runDsh(options, runState, runSummary, patchFile, progressToken);
+      } catch (err) {
+        return { content: [{ type: 'text', text: `agy-dsh-bridge could not start DSH: ${err?.message ?? err}` }], isError: true };
+      }
+    }
   } finally {
+    activeRuns.delete(runKey);
+    for (const sid of runState.registeredSessionIds) {
+      if (activeSessions.get(sid) === runSummary) activeSessions.delete(sid);
+    }
+    if (fingerprint && activeFingerprints.get(fingerprint) === runSummary) {
+      activeFingerprints.delete(fingerprint);
+    }
     safeUnlink(patchFile);
+    runState.patchFile = null;
   }
 
   const secrets = await collectCatalogSecrets(catalog, DSH_HOME);
-  const text = formatResult(run, options, secrets);
-  const answer = (run.final?.text ?? '').trim();
-  const ok = !run.cancelled && run.code === 0 && run.final?.reason?.kind === 'completed' && answer !== '';
+  const rawAnswer = (run.final?.text ?? '').trim();
+  const sanitizedAnswer = rawAnswer ? sanitizeError(rawAnswer, secrets) : '';
+  const ok =
+    !run.cancelled &&
+    !run.timedOut &&
+    !run.idleTimedOut &&
+    !run.startupTimedOut &&
+    run.code === 0 &&
+    run.final?.reason?.kind === 'completed' &&
+    sanitizedAnswer !== '';
+  const terminationReason = deriveTerminationReason(run, ok);
+  const sessionId = run.session?.sessionId ?? run.final?.sessionId ?? options.sessionId ?? null;
+  const text = formatResult(run, options, secrets, terminationReason);
   const structuredContent = {
-    session_id: run.session?.sessionId ?? run.final?.sessionId ?? null,
+    session_id: sessionId,
     provider: options.provider,
     model: options.model,
     reasoning_effort: options.reasoningEffort ?? null,
@@ -595,9 +815,11 @@ async function handleRun(args, requestId, progressToken) {
     cwd: options.cwd,
     exit_code: run.code ?? null,
     reason: run.final?.reason?.kind ?? null,
+    termination_reason: terminationReason,
+    last_event_age_s: run.lastEventAgeSec ?? null,
     tool_calls: run.totalToolCalls,
     tools: run.toolCalls.map((t) => t.tool),
-    answer: answer || null,
+    answer: sanitizedAnswer || null,
     cancelled: run.cancelled,
     timed_out: run.timedOut,
     error: run.errorEvent?.message
@@ -637,6 +859,16 @@ async function buildSettingsSnapshot(refresh = false) {
     webPatchFound: Boolean(catalog.patchPath),
     settingsPath: settings.settingsPath,
     effective: settings.effective,
+    limits: {
+      minTimeout: MIN_TIMEOUT,
+      defaultTimeout: DEFAULT_TIMEOUT,
+      maxTimeout: settings.effective.effectiveMaxTimeout,
+      hardMaxTimeout: HARD_MAX_TIMEOUT,
+      startupTimeout: settings.effective.startupTimeout,
+      idleTimeout: settings.effective.idleTimeout,
+      highEffortMinIdleTimeout: HIGH_EFFORT_MIN_IDLE_TIMEOUT,
+      maxConcurrent: settings.effective.maxConcurrent,
+    },
     webDefaultModel: catalog.webDefaultModel,
     defaultModel: catalog.defaultModel,
     providers: catalog.providers.map((p) => ({
@@ -752,7 +984,7 @@ async function resolveDefaultCwd() {
   return homedir();
 }
 
-function validateRunArgs(args) {
+function validateRunArgs(args, maxTimeout = MAX_TIMEOUT) {
   const problems = [];
   if (typeof args.task !== 'string' || !args.task.trim()) problems.push('task must be a non-empty string');
   if (args.cwd !== undefined) {
@@ -771,16 +1003,222 @@ function validateRunArgs(args) {
   }
   if (args.timeout_seconds !== undefined) {
     const n = Number(args.timeout_seconds);
-    if (!Number.isFinite(n) || n < MIN_TIMEOUT || n > MAX_TIMEOUT) {
-      problems.push(`timeout_seconds must be between ${MIN_TIMEOUT} and ${MAX_TIMEOUT}`);
+    if (!Number.isFinite(n) || n < MIN_TIMEOUT || n > maxTimeout) {
+      problems.push(`timeout_seconds must be between ${MIN_TIMEOUT} and ${maxTimeout}`);
     }
   }
   return problems;
 }
 
-// ---------- DSH subprocess runner ----------
+// ---------- DSH subprocess runner & pidfile orphan cleanup ----------
 
-function runDsh({ task, cwd, sessionId, permissionMode, timeout, freeSearch, office, mcpCount, autoReview }, patchFile, requestId, progressToken) {
+function getPidfilePath(dshHome) {
+  return path.join(getBridgeTmpDir(dshHome), PIDFILE_NAME);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ESRCH') return false;
+    return true;
+  }
+}
+
+function readPidfileEntries(dshHome) {
+  const file = getPidfilePath(dshHome);
+  if (!existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && Array.isArray(parsed.children)) return parsed.children;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function writePidfileEntriesAtomic(dshHome, entries) {
+  const dir = ensureBridgeTmpDir(dshHome);
+  const target = path.join(dir, PIDFILE_NAME);
+  const tmp = path.join(dir, `.running-children.${process.pid}.${randomUUID()}.tmp`);
+  const content = JSON.stringify(entries, null, 2) + '\n';
+  try {
+    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
+    try {
+      chmodSync(tmp, 0o600);
+    } catch {
+      /* ignore on Windows */
+    }
+    try {
+      renameSync(tmp, target);
+    } catch {
+      writeFileSync(target, content, { encoding: 'utf8', mode: 0o600 });
+      safeUnlink(tmp);
+    }
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      /* ignore on Windows */
+    }
+  } catch {
+    safeUnlink(tmp);
+  }
+}
+
+function mutatePidfile(dshHome, mutator) {
+  const next = pidfileQueue.then(() => {
+    try {
+      const current = readPidfileEntries(dshHome);
+      const updated = mutator(current);
+      if (Array.isArray(updated)) {
+        writePidfileEntriesAtomic(dshHome, updated);
+      }
+    } catch {
+      /* ignore pidfile write errors */
+    }
+  });
+  pidfileQueue = next.catch(() => {});
+  return next;
+}
+
+function removeRunningChild(dshHome, pid, ownerPid) {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve();
+  return mutatePidfile(dshHome, (entries) =>
+    entries.filter((e) => !(e && e.pid === pid && e.ownerPid === ownerPid))
+  );
+}
+
+function removeOwnedPidfileEntriesSync(dshHome, ownerPid) {
+  const file = getPidfilePath(dshHome);
+  if (!existsSync(file)) return;
+  try {
+    const current = readPidfileEntries(dshHome);
+    const remaining = current.filter((e) => !(e && e.ownerPid === ownerPid));
+    if (remaining.length !== current.length) {
+      writePidfileEntriesAtomic(dshHome, remaining);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function queryProcessStartTime(pid) {
+  const numPid = Math.trunc(Number(pid));
+  if (!Number.isInteger(numPid) || numPid <= 0) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      const script =
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${numPid}" -ErrorAction SilentlyContinue; ` +
+        `if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`;
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { encoding: 'utf8', timeout: 5000, windowsHide: true },
+        (err, stdout) => {
+          if (err) return resolve(null);
+          const trimmed = String(stdout || '').trim();
+          resolve(trimmed || null);
+        }
+      );
+    } else {
+      execFile(
+        'ps',
+        ['-o', 'lstart=', '-p', String(numPid)],
+        { encoding: 'utf8', timeout: 5000, env: { ...process.env, LC_ALL: 'C' } },
+        (err, stdout) => {
+          if (err) return resolve(null);
+          const trimmed = String(stdout || '').trim();
+          resolve(trimmed || null);
+        }
+      );
+    }
+  });
+}
+
+function killTreeByPid(pid) {
+  const numPid = Math.trunc(Number(pid));
+  if (!Number.isInteger(numPid) || numPid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(numPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    try {
+      process.kill(-numPid, 'SIGKILL');
+    } catch {
+      try {
+        process.kill(numPid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+}
+
+function killTreeByPidAsync(pid) {
+  const numPid = Math.trunc(Number(pid));
+  if (!Number.isInteger(numPid) || numPid <= 0) return Promise.resolve();
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(numPid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => resolve());
+    });
+  }
+  killTreeByPid(numPid);
+  return Promise.resolve();
+}
+
+async function cleanupOrphanChildren(dshHome, logger = log) {
+  const file = getPidfilePath(dshHome);
+  if (!existsSync(file)) return;
+  const snapshot = readPidfileEntries(dshHome);
+  if (!snapshot.length) return;
+
+  const staleKeys = new Set();
+  const entryKey = (e) => `${e?.ownerPid}:${e?.pid}:${e?.startedAt ?? ''}`;
+
+  for (const entry of snapshot) {
+    if (!entry || typeof entry !== 'object') continue;
+    const pid = Math.trunc(Number(entry.pid));
+    const ownerPid = Math.trunc(Number(entry.ownerPid));
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ownerPid) || ownerPid <= 0) {
+      staleKeys.add(entryKey(entry));
+      continue;
+    }
+    if (ownerPid === process.pid) continue;
+    if (isPidAlive(ownerPid)) continue;
+
+    // Owner is dead (ESRCH). Mark this entry for cleanup regardless of child outcome.
+    staleKeys.add(entryKey(entry));
+    if (!isPidAlive(pid)) continue;
+
+    const recordedStart = typeof entry.startTime === 'string' ? entry.startTime.trim() : '';
+    if (!recordedStart) {
+      logger(`orphan cleanup: skipping pid=${pid} (missing startTime; preventing PID reuse mismatch)`);
+      continue;
+    }
+
+    const actualStart = await queryProcessStartTime(pid);
+    if (actualStart && actualStart === recordedStart) {
+      logger(`orphan cleanup: terminating orphan DSH process tree pid=${pid} (dead ownerPid=${ownerPid}, startTime matched)`);
+      await killTreeByPidAsync(pid);
+    } else {
+      logger(`orphan cleanup: skipping pid=${pid} (startTime mismatch or unreadable; possible PID reuse)`);
+    }
+  }
+
+  if (staleKeys.size > 0) {
+    await mutatePidfile(dshHome, (entries) =>
+      entries.filter((e) => {
+        if (!e || typeof e !== 'object') return false;
+        return !staleKeys.has(entryKey(e));
+      })
+    );
+  }
+}
+
+function runDsh(options, runState, runSummary, patchFile, progressToken) {
+  const { task, cwd, sessionId, permissionMode, timeout, watchdog, freeSearch, office, mcpCount, autoReview } = options;
   return new Promise((resolve) => {
     const bin = resolveDshBin();
     const args = [
@@ -793,58 +1231,143 @@ function runDsh({ task, cwd, sessionId, permissionMode, timeout, freeSearch, off
     ];
     if (sessionId) args.push('--session-id', sessionId);
     args.push('-');
-    log(`spawning ${process.execPath} ${args.join(' ')} <stdin ${task.length} chars> cwd=${cwd} timeout=${timeout}s freeSearch=${freeSearch ? 'on' : 'off'} office=${office ? 'on' : 'off'} syncedMcp=${mcpCount} autoReview=${autoReview ? 'on' : 'off'}`);
+
+    const canEarlyDeletePatch = profileAllowsEarlyPatchCleanup(DSH_HOME, PROFILE);
+    const idleLog =
+      watchdog.idleMode === 'active'
+        ? `${watchdog.effectiveIdleTimeout}s`
+        : watchdog.idleMode === 'off_ge_timeout'
+          ? 'off(>=timeout)'
+          : 'off';
+    const startupLog = watchdog.startupActive ? `${watchdog.effectiveStartupTimeout}s` : 'off';
+    log(
+      `spawning ${process.execPath} ${args.join(' ')} <stdin ${task.length} chars> ` +
+        `cwd=${cwd} timeout=${timeout}s startup=${startupLog} idle=${idleLog} ` +
+        `earlyPatchCleanup=${canEarlyDeletePatch ? 'on' : 'off'} ` +
+        `freeSearch=${freeSearch ? 'on' : 'off'} office=${office ? 'on' : 'off'} syncedMcp=${mcpCount} autoReview=${autoReview ? 'on' : 'off'}`
+    );
 
     const child = spawn(process.execPath, args, {
       cwd,
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(process.platform !== 'win32' ? { detached: true } : {}),
     });
 
-    const runState = {
-      child,
-      patchFile,
-      cancelled: false,
-      cancelReason: null,
-      session: undefined,
-      final: undefined,
-      errorEvent: undefined,
-      toolCalls: [],
-      totalToolCalls: 0,
-      lastTurn: 0,
-      unparsed: '',
-      stderr: '',
-      timedOut: false,
-      spawnError: null,
-    };
-    if (requestId !== undefined) activeRuns.set(requestId, runState);
-
-    const startedAt = Date.now();
-    let progressCount = 0;
-    const emitProgress = (msg) => {
-      if (progressToken === undefined || progressToken === null) return;
-      const secs = Math.floor((Date.now() - startedAt) / 1000);
-      notifyProgress(progressToken, ++progressCount, `[DSH ${secs}s] ${msg}`);
-    };
+    runState.child = child;
+    const startedAt = runState.startedAt;
+    runState.lastStdoutEventAt = startedAt;
 
     let stdoutBuf = '';
     let settled = false;
+    let progressCount = 0;
 
-    const timer = setTimeout(() => {
+    const childPid = child.pid;
+    if (childPid) {
+      liveChildPids.add(childPid);
+      const startedAtIso = new Date(startedAt).toISOString();
+      void (async () => {
+        const startTime = await queryProcessStartTime(childPid);
+        if (!liveChildPids.has(childPid) || settled) return;
+        await mutatePidfile(DSH_HOME, (entries) => {
+          if (settled || !liveChildPids.has(childPid)) return entries;
+          const filtered = entries.filter((e) => !(e && e.pid === childPid && e.ownerPid === process.pid));
+          filtered.push({
+            pid: childPid,
+            startTime,
+            startedAt: startedAtIso,
+            cwd,
+            ownerPid: process.pid,
+          });
+          return filtered;
+        });
+      })();
+    }
+
+    const emitProgress = (detail) => {
+      if (progressToken === undefined || progressToken === null) return;
+      const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const turn = runState.lastTurn || 1;
+      const tools = runState.totalToolCalls;
+      notifyProgress(progressToken, ++progressCount, `[DSH ${secs}s | turn ${turn} | tools ${tools}] ${detail}`);
+    };
+
+    let totalTimer = null;
+    let startupTimer = null;
+    let idleTimer = null;
+    let heartbeat = null;
+
+    const clearWatchdogs = () => {
+      if (totalTimer) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+      if (startupTimer) {
+        clearTimeout(startupTimer);
+        startupTimer = null;
+      }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+    };
+    runState.clearWatchdogs = clearWatchdogs;
+
+    const resetIdleTimer = () => {
+      if (watchdog.idleMode !== 'active' || settled || runState.terminationTrigger || runState.cancelled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (settled || runState.terminationTrigger || runState.cancelled) return;
+        runState.terminationTrigger = 'idle_timeout';
+        runState.idleTimedOut = true;
+        runState.lastEventAgeSec = Math.max(0, Math.floor((Date.now() - runState.lastStdoutEventAt) / 1000));
+        clearWatchdogs();
+        log(`idle watchdog triggered after ${watchdog.effectiveIdleTimeout}s (last stdout event ${runState.lastEventAgeSec}s ago)`);
+        killTree(child);
+      }, watchdog.effectiveIdleTimeout * 1000);
+    };
+
+    totalTimer = setTimeout(() => {
+      if (settled || runState.terminationTrigger || runState.cancelled) return;
+      runState.terminationTrigger = 'timed_out';
       runState.timedOut = true;
+      runState.lastEventAgeSec = Math.max(0, Math.floor((Date.now() - runState.lastStdoutEventAt) / 1000));
+      clearWatchdogs();
+      log(`total timeout triggered after ${timeout}s`);
       killTree(child);
     }, timeout * 1000);
 
-    const heartbeat = progressToken !== undefined && progressToken !== null
-      ? setInterval(() => {
-          emitProgress(`running (turn ${runState.lastTurn || 1}, tool_calls=${runState.totalToolCalls})`);
-        }, PROGRESS_HEARTBEAT_MS)
-      : null;
+    if (watchdog.startupActive) {
+      startupTimer = setTimeout(() => {
+        if (settled || runState.terminationTrigger || runState.cancelled || runState.sessionReceived) return;
+        runState.terminationTrigger = 'startup_timeout';
+        runState.startupTimedOut = true;
+        runState.lastEventAgeSec = Math.max(0, Math.floor((Date.now() - runState.lastStdoutEventAt) / 1000));
+        clearWatchdogs();
+        log(`startup watchdog triggered after ${watchdog.effectiveStartupTimeout}s without DSH session event`);
+        killTree(child);
+      }, watchdog.effectiveStartupTimeout * 1000);
+    }
+
+    resetIdleTimer();
+
+    if (progressToken !== undefined && progressToken !== null) {
+      heartbeat = setInterval(() => {
+        const idleAge = Math.max(0, Math.floor((Date.now() - runState.lastStdoutEventAt) / 1000));
+        emitProgress(`running (last event ${idleAge}s ago)`);
+      }, PROGRESS_HEARTBEAT_MS);
+    }
 
     const processLine = (raw) => {
       const line = raw.trim();
       if (!line) return;
+      runState.lastStdoutEventAt = Date.now();
+      resetIdleTimer();
       let event;
       try {
         event = JSON.parse(line);
@@ -856,6 +1379,25 @@ function runDsh({ task, cwd, sessionId, permissionMode, timeout, freeSearch, off
       switch (event.type) {
         case 'session':
           runState.session = { sessionId: event.sessionId, cwd: event.cwd };
+          if (!runState.sessionReceived) {
+            runState.sessionReceived = true;
+            if (startupTimer) {
+              clearTimeout(startupTimer);
+              startupTimer = null;
+            }
+            if (canEarlyDeletePatch) {
+              safeUnlink(patchFile);
+              runState.patchFile = null;
+            }
+          }
+          if (typeof event.sessionId === 'string' && event.sessionId) {
+            runState.sessionId = event.sessionId;
+            runSummary.sessionId = event.sessionId;
+            if (!activeSessions.has(event.sessionId)) {
+              activeSessions.set(event.sessionId, runSummary);
+              runState.registeredSessionIds.add(event.sessionId);
+            }
+          }
           emitProgress('session started');
           break;
         case 'status':
@@ -883,27 +1425,41 @@ function runDsh({ task, cwd, sessionId, permissionMode, timeout, freeSearch, off
     const finish = (code, signal) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (heartbeat) clearInterval(heartbeat);
-      if (requestId !== undefined) activeRuns.delete(requestId);
+      clearWatchdogs();
       if (stdoutBuf.trim()) processLine(stdoutBuf);
       stdoutBuf = '';
-      resolve({
-        session: runState.session,
-        final: runState.final,
-        errorEvent: runState.errorEvent,
-        toolCalls: runState.toolCalls,
-        totalToolCalls: runState.totalToolCalls,
-        unparsed: runState.unparsed,
-        stderr: runState.stderr,
-        code,
-        signal,
-        timedOut: runState.timedOut,
-        cancelled: runState.cancelled,
-        cancelReason: runState.cancelReason,
-        spawnError: runState.spawnError,
-        timeout,
-      });
+      if (runState.lastEventAgeSec === null) {
+        runState.lastEventAgeSec = Math.max(0, Math.floor((Date.now() - runState.lastStdoutEventAt) / 1000));
+      }
+      const finalize = () => {
+        resolve({
+          session: runState.session,
+          final: runState.final,
+          errorEvent: runState.errorEvent,
+          toolCalls: runState.toolCalls,
+          totalToolCalls: runState.totalToolCalls,
+          unparsed: runState.unparsed,
+          stderr: runState.stderr,
+          code,
+          signal,
+          timedOut: runState.timedOut,
+          idleTimedOut: runState.idleTimedOut,
+          startupTimedOut: runState.startupTimedOut,
+          cancelled: runState.cancelled,
+          cancelReason: runState.cancelReason,
+          terminationTrigger: runState.terminationTrigger,
+          lastEventAgeSec: runState.lastEventAgeSec,
+          spawnError: runState.spawnError,
+          timeout,
+          watchdog,
+        });
+      };
+      if (childPid) {
+        liveChildPids.delete(childPid);
+        void removeRunningChild(DSH_HOME, childPid, process.pid).finally(finalize);
+      } else {
+        finalize();
+      }
     };
 
     child.stdout.setEncoding('utf8');
@@ -936,20 +1492,17 @@ function runDsh({ task, cwd, sessionId, permissionMode, timeout, freeSearch, off
       /* ignore EPIPE if child exits before consuming stdin */
     });
     child.stdin.end(task, 'utf8');
+
+    if (runState.cancelled) {
+      clearWatchdogs();
+      killTree(child);
+    }
   });
 }
 
 function killTree(child) {
-  if (!child.pid) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-  } else {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      /* already gone */
-    }
-  }
+  if (!child?.pid) return;
+  killTreeByPid(child.pid);
 }
 
 function safeUnlink(file) {
@@ -1002,31 +1555,74 @@ function formatModelList(catalog, providers) {
   return lines.join('\n');
 }
 
-function formatResult(run, options, secrets = []) {
+function formatWatchdogSummary(run) {
+  const wd = run.watchdog;
+  if (!wd) return `timeout=${run.timeout}s`;
+  const idlePart =
+    wd.idleMode === 'active'
+      ? `${wd.effectiveIdleTimeout}s`
+      : wd.idleMode === 'off_ge_timeout'
+        ? 'off(>=timeout)'
+        : 'off';
+  const startupPart = wd.startupActive ? `${wd.effectiveStartupTimeout}s` : 'off';
+  return `timeout=${run.timeout}s idle=${idlePart} startup=${startupPart}`;
+}
+
+function formatResult(run, options, secrets = [], terminationReason = deriveTerminationReason(run, false)) {
   const modelPart = `${options.provider}/${options.model}`;
   const effortPart = options.reasoningEffort ? ` · effort=${options.reasoningEffort}` : '';
+  const sessionId = run.session?.sessionId ?? run.final?.sessionId ?? options.sessionId ?? null;
+  const reasonLabel =
+    run.final?.reason?.kind ??
+    (terminationReason !== 'completed' && terminationReason !== 'error' ? terminationReason : 'no-terminal-turn');
   const lines = [
-    `DSH headless · profile=${PROFILE} · model=${modelPart}${effortPart} · permission=${options.permissionMode} · cwd=${options.cwd} · exit=${run.code ?? run.signal ?? '?'} · reason=${run.final?.reason?.kind ?? (run.cancelled ? 'cancelled' : 'no-terminal-turn')} · tool_calls=${run.totalToolCalls}`,
-    `session_id=${run.session?.sessionId ?? run.final?.sessionId ?? '(none)'}`,
+    `DSH headless · profile=${PROFILE} · model=${modelPart}${effortPart} · permission=${options.permissionMode} · cwd=${options.cwd} · exit=${run.code ?? run.signal ?? '?'} · reason=${reasonLabel} · tool_calls=${run.totalToolCalls}`,
+    `session_id=${sessionId ?? '(none)'} · ${formatWatchdogSummary(run)}`,
   ];
+  const isTimeoutTermination =
+    terminationReason === 'timed_out' ||
+    terminationReason === 'idle_timeout' ||
+    terminationReason === 'startup_timeout';
+  if (isTimeoutTermination && sessionId) {
+    lines.push(`Tip: continue with session_id=${sessionId} and ask DSH to summarize its findings so far.`);
+  }
   if (run.toolCalls.length) {
     const suffix = run.totalToolCalls > run.toolCalls.length ? ` (+${run.totalToolCalls - run.toolCalls.length} more)` : '';
     lines.push(`tools: ${run.toolCalls.map((t) => t.tool).join(', ')}${suffix}`);
   }
-  const answer = (run.final?.text ?? '').trim();
+  const rawAnswer = (run.final?.text ?? '').trim();
+  const answer = rawAnswer ? sanitizeError(rawAnswer, secrets) : '';
   const notes = [];
   if (run.spawnError) notes.push(`SPAWN ERROR: ${sanitizeError(run.spawnError.message, secrets)}`);
-  if (run.cancelled) notes.push(`CANCELLED (${run.cancelReason || 'cancelled by client'}) — the DSH process was terminated.`);
-  if (run.timedOut) notes.push(`TIMED OUT after ${run.timeout}s — the DSH process was killed; retry with a larger timeout_seconds (max ${MAX_TIMEOUT}s) or continue with session_id.`);
+  if (terminationReason === 'cancelled') {
+    notes.push(`CANCELLED (${run.cancelReason || 'cancelled by client'}) — the DSH process was terminated.`);
+  }
+  if (terminationReason === 'startup_timeout') {
+    notes.push(
+      `STARTUP TIMEOUT after ${run.watchdog?.effectiveStartupTimeout ?? '?'}s without receiving a DSH session event — the DSH process was killed.`
+    );
+  }
+  if (terminationReason === 'idle_timeout') {
+    notes.push(
+      `IDLE TIMEOUT after ${run.watchdog?.effectiveIdleTimeout ?? '?'}s without stdout events (last event ${run.lastEventAgeSec ?? '?'}s ago) — the DSH process was killed.`
+    );
+  }
+  if (terminationReason === 'timed_out') {
+    notes.push(
+      `TIMED OUT after ${run.timeout}s — the DSH process was killed; retry with a larger timeout_seconds (max ${options.effectiveMaxTimeout ?? MAX_TIMEOUT}s) or continue with session_id.`
+    );
+  }
   if (run.errorEvent) notes.push(`ERROR event: ${sanitizeError(run.errorEvent.message, secrets)}`);
-  if (run.code !== 0 && !run.timedOut && !run.cancelled && !run.spawnError) notes.push(`DSH exited with code ${run.code}.`);
+  if (run.code !== 0 && terminationReason === 'error' && !run.spawnError) {
+    notes.push(`DSH exited with code ${run.code}.`);
+  }
   const stderrTail = cleanStderr(run.stderr, secrets);
   if (answer) {
     lines.push('', '--- answer ---', answer);
   } else {
     lines.push('', '(DSH produced no final answer text)');
   }
-  if (stderrTail && (!answer || run.code !== 0 || run.timedOut || run.cancelled)) {
+  if (stderrTail && (!answer || run.code !== 0 || terminationReason !== 'completed')) {
     lines.push('', '--- dsh stderr (tail) ---', stderrTail);
   }
   if (run.unparsed && !answer) lines.push('', '--- non-JSON stdout (head) ---', sanitizeError(run.unparsed, secrets));
@@ -1048,7 +1644,11 @@ function cleanStderr(text, secrets = []) {
 
 // ---------- startup timeout consistency check ----------
 
+const HOST_DEFAULT_TIMEOUT_WHEN_UNSET = 180;
+const HOST_TIMEOUT_HEADROOM_SEC = 60;
+
 function inspectMcpTimeoutAlignment(defaultTimeout) {
+  const requiredTimeout = defaultTimeout + HOST_TIMEOUT_HEADROOM_SEC;
   const candidates = [
     { file: getPluginMcpConfigPath(), keys: [DEFAULT_MCP_SERVER_KEY, MCP_SERVER_NAME] },
     { file: getStandaloneMcpConfigPath(), keys: [MCP_SERVER_NAME, DEFAULT_MCP_SERVER_KEY] },
@@ -1059,33 +1659,97 @@ function inspectMcpTimeoutAlignment(defaultTimeout) {
       const cfg = JSON.parse(readFileSync(cand.file, 'utf8').replace(/^\uFEFF/, ''));
       for (const k of cand.keys) {
         const entry = cfg?.mcpServers?.[k];
-        if (!entry) continue;
-        const agyTimeout = Number(entry.timeoutSeconds);
-        if (Number.isFinite(agyTimeout) && defaultTimeout > agyTimeout - 60) {
-          return {
-            aligned: false,
-            agyTimeout,
-            location: cand.file,
-            warning: `Default timeout (${defaultTimeout}s) is within 60s of mcp_config timeoutSeconds (${agyTimeout}s); Antigravity may abort before DSH finishes.`,
-          };
+        if (!entry || typeof entry !== 'object') continue;
+        const rawTimeout = entry.timeoutSeconds;
+        const configuredTimeout =
+          typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) ? rawTimeout : null;
+        const unlimited = configuredTimeout !== null && configuredTimeout < 0;
+        const bg = entry?.tools?.dsh_run?.background;
+        const dshRunBackground = typeof bg === 'string' ? bg : null;
+        const backgroundConfigured = bg === 'always';
+        let aligned = true;
+        let warning = null;
+        if (!unlimited) {
+          if (configuredTimeout === null) {
+            if (requiredTimeout > HOST_DEFAULT_TIMEOUT_WHEN_UNSET) {
+              aligned = false;
+              warning =
+                `mcp_config omits timeoutSeconds (host defaults to ${HOST_DEFAULT_TIMEOUT_WHEN_UNSET}s), ` +
+                `which is below required ${requiredTimeout}s (defaultTimeout ${defaultTimeout}s + ${HOST_TIMEOUT_HEADROOM_SEC}s headroom). ` +
+                'Re-run `node install.mjs` to migrate to timeoutSeconds: -1.';
+            }
+          } else if (configuredTimeout < requiredTimeout) {
+            aligned = false;
+            warning =
+              `Default timeout (${defaultTimeout}s + ${HOST_TIMEOUT_HEADROOM_SEC}s headroom = ${requiredTimeout}s) ` +
+              `exceeds mcp_config timeoutSeconds (${configuredTimeout}s); Antigravity may abort before DSH finishes. ` +
+              'Re-run `node install.mjs` without --keep-timeout to migrate to timeoutSeconds: -1.';
+          }
         }
-        return { aligned: true, agyTimeout: Number.isFinite(agyTimeout) ? agyTimeout : null, location: cand.file, warning: null };
+        return {
+          found: true,
+          path: cand.file,
+          location: cand.file,
+          serverKey: k,
+          configuredTimeout,
+          agyTimeout: configuredTimeout,
+          requiredTimeout,
+          unlimited,
+          aligned,
+          dshRunBackground,
+          backgroundConfigured,
+          warning,
+        };
       }
     } catch {
       /* ignore unreadable mcp_config */
     }
   }
-  return { aligned: true, agyTimeout: null, location: null, warning: null };
+  return {
+    found: false,
+    path: null,
+    location: null,
+    serverKey: null,
+    configuredTimeout: null,
+    agyTimeout: null,
+    requiredTimeout,
+    unlimited: false,
+    aligned: true,
+    dshRunBackground: null,
+    backgroundConfigured: false,
+    warning: null,
+  };
 }
 
 function checkStartupAlignment() {
   const { effective, envDefaults } = resolveEffectiveSettings(DSH_HOME);
-  if (envDefaults.rawEnvTimeout !== undefined && envDefaults.rawEnvTimeout > MAX_TIMEOUT) {
-    log(`warning: DSH_BRIDGE_TIMEOUT=${envDefaults.rawEnvTimeout} exceeds max ${MAX_TIMEOUT}s; clamped to ${envDefaults.defaultTimeout}s.`);
+  if (envDefaults.rawEnvTimeout !== undefined && envDefaults.rawEnvTimeout > effective.effectiveMaxTimeout) {
+    log(
+      `warning: DSH_BRIDGE_TIMEOUT=${envDefaults.rawEnvTimeout} exceeds max ${effective.effectiveMaxTimeout}s; clamped to ${envDefaults.defaultTimeout}s.`
+    );
+  }
+  if (
+    envDefaults.rawEnvMaxTimeout !== undefined &&
+    (envDefaults.rawEnvMaxTimeout < MAX_TIMEOUT || envDefaults.rawEnvMaxTimeout > HARD_MAX_TIMEOUT)
+  ) {
+    log(
+      `warning: DSH_BRIDGE_MAX_TIMEOUT=${envDefaults.rawEnvMaxTimeout} clamped to ${effective.effectiveMaxTimeout}s (allowed ${MAX_TIMEOUT}..${HARD_MAX_TIMEOUT}s).`
+    );
   }
   const status = inspectMcpTimeoutAlignment(effective.defaultTimeout);
   if (status.warning) log(`warning: ${status.warning}`);
-  log(`ready · v${SERVER.version} · profile=${PROFILE} · web=${effective.webProfile} · timeout=${effective.defaultTimeout}s/${MAX_TIMEOUT}s · node ${process.version} · pid ${process.pid}`);
+  log(
+    `ready · v${SERVER.version} · profile=${PROFILE} · web=${effective.webProfile} · ` +
+      `timeout=${effective.defaultTimeout}s/${effective.effectiveMaxTimeout}s · ` +
+      `startup=${effective.startupTimeout}s · idle=${effective.idleTimeout}s · ` +
+      `maxConcurrent=${effective.maxConcurrent} · node ${process.version} · pid ${process.pid}`
+  );
+
+  // Non-blocking background housekeeping (must never block MCP initialize handshake)
+  setImmediate(() => {
+    cleanupStaleTempPatches(DSH_HOME, log);
+    void cleanupOrphanChildren(DSH_HOME, log);
+  });
 }
 
 checkStartupAlignment();

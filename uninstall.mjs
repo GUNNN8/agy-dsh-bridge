@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getBridgeTmpDir } from './lib/catalog.mjs';
 import {
   DEFAULT_MCP_SERVER_KEY,
   PLUGIN_DIR_NAME,
@@ -122,6 +123,18 @@ if (!removeSettings) {
 } else {
   rmSync(settingsPath, { force: true });
   say('  deleted saved bridge UI settings.');
+}
+
+if (removeProfile || removeSettings) {
+  const tmpDir = getBridgeTmpDir(dshHome);
+  if (existsSync(tmpDir)) {
+    try {
+      rmSync(tmpDir, { recursive: true, force: true });
+      say(`\nCleaned up bridge temp directory: ${tmpDir}`);
+    } catch (err) {
+      say(`\n! Could not remove ${tmpDir}: ${err?.message ?? err}`);
+    }
+  }
 }
 
 say('');

@@ -2,26 +2,32 @@
 
 **简体中文** | [English](./README.en.md)
 
-一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以无头模式调用本地 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现与侧边栏可视化设置面板。
+一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏与侧边栏可视化设置面板。
 
 ---
 
 ## 核心特性
 
 - **零运行时第三方 npm 依赖**：仅使用 Node.js 内置模块（`>= 20`）以及目标机已安装的 `@deepseek-ai/dsh` 内部依赖（复用其自带的 `yaml` 解析器）。
-- **克制且隔离的 AI 工具面**：
+- **克制且隔离的 AI 工具面（仅 2 个工具）**：
   - `dsh_list_models`：读取 DSH 源配置（默认 `web`）下的所有已配置渠道（对 OpenAI 兼容端点实时拉取 `GET /models`，带 60 秒缓存和静态配置回退）以及内置 `deepseek-official`，并标注当前默认模型。
   - `dsh_run`：通过 `stdin` 把任务传给 DSH headless 模式（突破 Windows 32 KB 命令行长度限制），返回最终答案与用于续聊的 `session_id`。仅在用户明确点名使用 DSH / DeepSeek 时调用。
+- **Antigravity 原生异步后台模式（v0.4.0）**：
+  - 通过插件 `mcp_config.json` 配置 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`，在 Antigravity 中每次调用 `dsh_run` 都会**立即返回后台任务 ID**，不阻塞主代理继续其他开发任务；任务完成后由 Antigravity 自动推送结果并唤醒主代理。
+  - 桥接器持续通过 `notifications/progress` 上报当前轮次、工具调用、已耗时与上次事件间隔，直接写入 Antigravity 原生后台任务日志；可通过 `manage_task` 随时查看实时进度或取消（取消时毫秒级下发 `notifications/cancelled` 终止整棵 DSH 子进程树）。
+  - **天然向后兼容**：其他不支持 `tools.<name>.background` 的标准 MCP 客户端会自动按普通同步方式调用 `dsh_run`。
+- **长任务护栏（超时、双看门狗、并发与防重）**：
+  - 内置可配置总超时（默认 `1800` 秒、常规范围 `10`–`3600` 秒、高级上限 `7200` 秒）、启动看门狗（`180` 秒）与空闲看门狗（默认 `1200` 秒，`xhigh`/`max` 思考深度自动抬高至 `1800` 秒），以及全局并发上限、进程内 `per-session` 锁与新会话重复提交拦截。
 - **Antigravity 侧边栏可视化插件（MCP App）**：
   - 安装为标准 Antigravity 插件（`agy-dsh-bridge`），在**左侧边栏**和**右侧面板 `+` 菜单**提供 **DSH Bridge** 入口。
-  - 可直接在界面里查看 DSH 运行环境状态、选择首选模型渠道、调整默认超时和默认权限级别、开关内置 Office / `dsh-free-search`，并用**勾选框**选择要从 DSH 同步哪些 MCP 插件，无需手改 JSON 或环境变量。
+  - 可直接在界面里查看 DSH 运行环境与宿主后台模式状态、选择首选模型渠道、调整默认超时（`10`–`3600` 秒）和默认权限级别、开关内置 Office / `dsh-free-search`，并用**勾选框**选择要从 DSH 同步哪些 MCP 插件，无需手改 JSON 或环境变量。
   - 界面工具通过 `_meta.ui.visibility: ["app"]` 对 AI 模型隐藏，AI 对话侧仍然只看到 `dsh_list_models` 和 `dsh_run`。
 - **多渠道通用 & 官方直连兼容**：
   - 即使只配置了官方 `deepseek-official`（没有自建网关）也可开箱即用。
   - `dsh_run` 同时兼容 `渠道名/模型名`（如 `deepseek-official/deepseek-flash`）与裸 `模型名` 写法。
 - **跨平台支持（Windows / macOS / Linux）**：
   - 自动从 `DSH_BIN`、Windows `%APPDATA%\npm`、Node 安装前缀、`PATH`（含 `realpathSync` 符号链接解析）以及 `npm root -g` 定位 `@deepseek-ai/dsh/lib/bin.js`。
-  - 支持 `notifications/progress`（15 秒心跳与工具调用进度）和 `notifications/cancelled`（终止整棵 DSH 子进程树）。
+  - 支持 `notifications/progress`（15 秒心跳与实时工具事件）和 `notifications/cancelled`（跨平台终止整棵 DSH 子进程树）。
 
 ---
 
@@ -51,22 +57,40 @@ node install.mjs
 
 1. **DSH profile（`~/.dsh/profiles/agy-bridge/`）**：首次安装时从 DSH 内置的 `headless` 模板初始化。
 2. **Profile 补丁（`~/.dsh/profiles/agy-bridge/cordis.patch.yml`）**：仅维护 `# >>> agy-dsh-bridge ... # <<< agy-dsh-bridge` 区块，重新启用 `credentials`、`authorization`、`deepseek-account`（`headless` 默认禁用交互凭据库），使你在 DSH 界面保存的 API Key 与账号登录可直接生效。
-3. **Antigravity 插件（`~/.gemini/config/plugins/agy-dsh-bridge/`）**：写入 `plugin.json`、`assets/logo.svg`、`README.md` 与 `mcp_config.json`（保留自定义 `timeoutSeconds` 与 `env`）。若你之前在 `~/.gemini/config/mcp_config.json` 注册过旧版独立 `dsh-bridge` 条目，安装器会自动备份、迁移其中的自定义配置并移除重复条目。
+3. **Antigravity 插件（`~/.gemini/config/plugins/agy-dsh-bridge/`）**：写入 `plugin.json`、`assets/logo.svg`、`README.md` 与 `mcp_config.json`（默认配置 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`，并保留自定义 `env`）。若你之前在 `~/.gemini/config/mcp_config.json` 注册过旧版独立 `dsh-bridge` 条目，安装器会自动备份、迁移其中的自定义配置并移除重复条目。
 
-> **独立 MCP 模式（不启用插件 UI）**：可运行 `node install.mjs --mode standalone`，仅向 `~/.gemini/config/mcp_config.json` 写入服务条目。
+### 从 v0.3.x 升级迁移
 
-安装完成后，请重启 Antigravity（或刷新 MCP 服务），即可在侧边栏看到 **DSH Bridge**。
+从 v0.3.x 升级时，只需重新运行 `node install.mjs`：
+- 安装器会自动将旧版 `mcp_config.json` 中的正数 `timeoutSeconds`（例如 `900`）平滑迁移为 `-1`，并写入 `tools.dsh_run.background: "always"`，以启用 Antigravity 原生异步后台模式与长任务超时上限。
+- 若你希望保留自定义的正数超时值，可传入 `--keep-timeout` 参数：
+  ```bash
+  node install.mjs --keep-timeout
+  ```
+- **热重载提醒**：重跑 `node install.mjs` 更新 `mcp_config.json` 会触发 Antigravity Desktop Hub 热重载，优雅终止当前运行中的后台 DSH 任务（详见[进程生命周期与热重载](#进程生命周期与热重载)）。
+
+> **独立 MCP 模式（不启用插件 UI）**：可运行 `node install.mjs --mode standalone`，仅向 `~/.gemini/config/mcp_config.json` 写入服务条目（同样支持上述升级迁移与 `--keep-timeout` 参数）。
+
+安装完成后，请重启 Antigravity（或等待 Hub 自动热重载 / 刷新 MCP 服务），即可在侧边栏看到 **DSH Bridge**。
 
 ---
 
 ## 使用方式
 
+### Antigravity 原生异步后台模式
+
+在 Antigravity 中，插件默认启用 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`：
+- **提交即返回，不阻塞主代理**：每次调用 `dsh_run` 会立即返回 Antigravity 原生后台任务 ID，主代理可马上继续其他开发或分析工作；DSH 在后台独立完成后，Antigravity 会自动推送结果并唤醒主代理，无需人工或模型轮询。
+- **实时进度与中途取消**：桥接器持续通过 `notifications/progress` 上报轮次、工具调用、已耗时与上次事件间隔，直接写入 Antigravity 原生后台任务日志。主代理或用户可随时通过 `manage_task` 查看实时日志，或执行取消操作——取消时 Antigravity 会在毫秒级发送 `notifications/cancelled`，桥接器随即终止整棵 DSH 子进程树。
+- **向后兼容标准 MCP 客户端**：在不支持 `tools.<name>.background` 的其他标准 MCP 客户端中，`dsh_run` 会自动按普通同步工具方式运行并等待结果返回。
+
 ### 侧边栏可视化设置面板
 
 在 Antigravity **左侧边栏**或**右侧面板 `+` 菜单**点击 **DSH Bridge**，即可图形化调整：
-- **默认模型与思考深度**：类似 DSH 的可搜索分组模型选择器，支持跨自定义网关、`deepseek-official` 与 `deepseek-account`（若已登录）点选默认模型及 `reasoning_effort`，也可选择“自动”跟随 DSH 默认模型（仅写入 `~/.dsh/agy-bridge.json`，不会覆盖你的 DSH 网页端默认设置）
-- **默认超时**（`10`–`840` 秒）与 **默认运行权限级别**（`read-only` / `workspace-write` / `auto` / `danger-full-access`）
-- **高级设置**：源 DSH Profile（默认 `web`）、裸模型名首选渠道（`primaryProvider`）以及各渠道连接/凭据状态表
+- **运行环境与后台模式状态**：展示 DSH 安装探测结果、宿主 `mcp_config.json` 超时配置（如 `timeoutSeconds: -1` 不限时长）与原生后台模式（`tools.dsh_run.background: "always"`）生效状态；当宿主省略 `timeoutSeconds`（默认 `180` 秒）或配置了小于桥接器默认超时 `+ 60` 秒余量的正数时，会提示未对齐告警。
+- **默认模型与思考深度**：类似 DSH 的可搜索分组模型选择器，支持跨自定义网关、`deepseek-official` 与 `deepseek-account`（若已登录）点选默认模型及 `reasoning_effort`，也可选择“自动”跟随 DSH 默认模型（仅写入 `~/.dsh/agy-bridge.json`，不会覆盖你的 DSH 网页端默认设置）。
+- **默认超时**（常规范围 `10`–`3600` 秒，默认 `1800` 秒；若通过 `DSH_BRIDGE_MAX_TIMEOUT` 放宽上限最高可达 `7200` 秒）与 **默认运行权限级别**（`read-only` / `workspace-write` / `auto` / `danger-full-access`）。
+- **高级设置**：源 DSH Profile（默认 `web`）、裸模型名首选渠道（`primaryProvider`）以及各渠道连接/凭据状态表。
 - **扩展能力与 MCP 同步**：按需显示已检测到的 DSH 内置 Office 套件与 `dsh-free-search` 开关（未安装时自动隐藏），并自动扫描源 Profile 中所有 `@deepseek-ai/dsh-mcp-client` 条目生成勾选框（自动跳过已在源配置禁用或缺少程序/URL 的条目）。
 
 界面保存的配置写入 `~/.dsh/agy-bridge.json`（绝不存储任何 API Key），下次调用 `dsh_list_models` 或 `dsh_run` 时立即生效。
@@ -77,19 +101,47 @@ node install.mjs
 
 仅在你明确提到 DSH / DeepSeek 时才会调用：
 - 「用 `dsh_list_models` 看看当前 DSH 有哪些可用模型」
-- 「用 `dsh_run` 让 DSH 以当前项目为 `cwd` 帮我审查一下 `src/` 目录」
+- 「用 `dsh_run` 让 DSH 以当前项目为 `cwd` 帮我后台审查一下 `src/` 目录，你先继续处理下一个需求」
 - 「接着刚才的 `session_id` 让 DSH 补充单元测试」
+
+---
+
+## 超时、看门狗与并发护栏
+
+针对后台长任务（尤其是大仓库审查或高思考深度推理），v0.4.0 在桥接器内部内置了完整的超时、双看门狗、并发与防重护栏：
+
+### 执行超时与双看门狗
+
+| 保护机制 | 默认值 | 可调范围 / 开关 | 环境变量 |
+|---|---|---|---|
+| **单次执行总超时** | `1800` 秒（30 分钟） | 常规 `10`–`3600` 秒（60 分钟）；高级上限最高 `7200` 秒 | `DSH_BRIDGE_TIMEOUT` / `DSH_BRIDGE_MAX_TIMEOUT` |
+| **启动看门狗** | `180` 秒 | `10`–`600` 秒；设 `0` 关闭 | `DSH_BRIDGE_STARTUP_TIMEOUT` |
+| **空闲看门狗** | `1200` 秒（20 分钟） | `60`–`3600` 秒；设 `0` 关闭（`xhigh`/`max` 启用时自动 `>= 1800` 秒） | `DSH_BRIDGE_IDLE_TIMEOUT` |
+
+关键行为规则：
+1. **启动看门狗**：子进程 spawn 后若在规定时间内（默认 `180` 秒）未收到 DSH 的首条 `session` 事件，即判定启动异常并自动止损终止。
+2. **空闲看门狗与深度推理保护**：
+   - DSH `--json` 仅在每个步骤提交点（commit point）输出事件，深度思考单步期间 `stdout` 会保持静默。因此当 `reasoning_effort` 为 `xhigh` 或 `max` 且空闲看门狗处于开启状态（`> 0`）时，有效空闲阈值会自动抬高至**至少 `1800` 秒**，避免深度推理单步静默被误杀。
+   - **严格的重置信号**：仅当 DSH 子进程 `stdout` 输出完整行时才重置空闲计时；桥接器自身的 15 秒心跳通知与子进程 `stderr` 输出**均不重置**空闲计时（防止 429/网络重试刷屏掩盖真正卡死）。
+   - **与总超时的冲突规避**：当有效空闲看门狗 `>=` 当前任务总超时时，视为自动关闭空闲看门狗（结果头部标注 `idle=off(>=timeout)`），避免两个计时器冲突造成误判。
+3. **超时 / 看门狗阶段性成果恢复提示**：当任务因总超时或看门狗被终止、且 DSH 已成功创建会话时，结果头部会醒目给出 `session_id` 与续聊总结提示（例如用该 `session_id` 续聊请 DSH 总结已有发现），方便零成本回收阶段性成果。
+
+### 并发上限与防重护栏
+
+- **全局并发上限**：默认全局最多同时运行 **`3`** 个 `dsh_run` 任务（通过 `DSH_BRIDGE_MAX_CONCURRENT` 配置，范围 `1`–`5`）。达到上限时**直接拒绝、不排队**，并返回当前运行中任务清单（含工作区、会话与已运行时长），等待任一任务完成通知到达后再重试即可。
+- **进程内 `per-session` 锁**：同一 `session_id` 禁止在桥接进程内并发执行，避免并发写破坏会话状态。
+- **新会话防重复提交**：在全异步模式下，若已有运行中的任务具有完全相同的 `(task, cwd)`，新提交的重复请求会被立即拒绝，防止模型在等待期间误重复提交同一任务。
 
 ---
 
 ## 4 档运行权限与风险说明
 
-| 权限级别                 | 行为说明                                                                            | 风险提示                                                        |
-| -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `read-only` *(默认)*   | 仅读取 `cwd` 目录下的文件，不可修改文件或执行写入类操作。                                                | 低风险（推荐默认）                                                   |
-| `workspace-write`    | 允许修改 `cwd` 下的文件，并在 DSH 沙箱中执行命令。                                                 | 中等风险                                                        |
-| `auto`               | 挂载 `@deepseek-ai/dsh-experimental-auto-review`，由模型逐条审查操作是否符合你的指令后，以**无沙箱**权限执行。 | **中高风险**：模型审查属于概率性判断而非系统级强沙箱，能用 `workspace-write` 时建议优先用后者。 |
-| `danger-full-access` | **无沙箱、无任何安全审查的完全主机权限**。                                                         | **高风险**：可执行/读写/删除当前系统用户有权访问的一切资源，仅在完全信任且明确需要时使用。            |
+| 权限级别 | 行为说明 | 风险提示 |
+|---|---|---|
+| `read-only` *(默认)* | 仅读取 `cwd` 目录下的文件，不可修改文件或执行写入类操作。 | 低风险（推荐默认，最适合后台并行审查） |
+| `workspace-write` | 允许修改 `cwd` 下的文件，并在 DSH 沙箱中执行命令。 | 中等风险 |
+| `auto` | 挂载 `@deepseek-ai/dsh-experimental-auto-review`，由模型逐条审查操作是否符合你的指令后，以**无沙箱**权限执行。 | **中高风险**：模型审查属于概率性判断而非系统级强沙箱，能用 `workspace-write` 时建议优先用后者。 |
+| `danger-full-access` | **无沙箱、无任何安全审查的完全主机权限**。 | **高风险**：可执行/读写/删除当前系统用户有权访问的一切资源，仅在完全信任且明确需要时使用。 |
 
 注：`permission_mode="auto"` 依赖 DSH 安装包内的 `@deepseek-ai/dsh-experimental-auto-review`；若缺失会自动拒绝并返回清晰提示，不会静默降级为无保护执行。
 
@@ -108,22 +160,41 @@ node install.mjs
 | `DSH_BRIDGE_PROVIDER` | *(跟随 DSH 默认)* | 裸模型名优先查找的主 provider |
 | `DSH_BRIDGE_MODEL` | *(跟随源配置)* | 可选的默认模型覆盖（格式 `provider/model`） |
 | `DSH_BRIDGE_EFFORT` | *(跟随模型/源配置)* | 可选的默认思考深度覆盖（`off`..`max`） |
-| `DSH_BRIDGE_TIMEOUT` | `600` | 默认单次任务超时秒数（`10`–`840`，为 Antigravity 的 `900s` 超时预留余量） |
+| `DSH_BRIDGE_TIMEOUT` | `1800` | 默认单次任务超时秒数（常规范围 `10`–`3600`；上限受 `DSH_BRIDGE_MAX_TIMEOUT` 约束） |
+| `DSH_BRIDGE_MAX_TIMEOUT` | `3600` | 高级配置：单次任务超时的允许上限秒数，最高可放宽至 `7200` 秒 |
+| `DSH_BRIDGE_STARTUP_TIMEOUT` | `180` | 启动看门狗秒数（`10`–`600`，`0` 关闭）；spawn 后未收到首条 `session` 事件即止损 |
+| `DSH_BRIDGE_IDLE_TIMEOUT` | `1200` | 空闲看门狗秒数（`60`–`3600`，`0` 关闭）；`xhigh`/`max` 且开启时自动 `>= 1800`，仅 DSH `stdout` 完整行重置 |
+| `DSH_BRIDGE_MAX_CONCURRENT` | `3` | 全局允许并发运行的 `dsh_run` 最大数量（`1`–`5`），超限直接拒绝不排队 |
 | `DSH_BRIDGE_PERMISSION_MODE` | `read-only` | `dsh_run` 未显式传 `permission_mode` 时的默认权限 |
 | `DSH_BRIDGE_SYNC_MCP` | *(空，默认不同步)* | 逗号分隔的要从源 profile 同步的 MCP `id` 或 `serverName`；设为 `*` 则同步全部已启用且程序/URL 有效的条目 |
 | `DSH_BRIDGE_OFFICE` | `true` | 设为 `0` 或 `false` 可关闭内置 Office 套件挂载 |
 | `DSH_BRIDGE_FREE_SEARCH` | `true` | 设为 `0` 或 `false` 可关闭 `dsh-free-search` 挂载 |
 | `DSH_BRIDGE_SETTINGS` | `~/.dsh/agy-bridge.json` | 自定义 UI 设置 JSON 文件路径 |
-| `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge`（插件）/ `dsh-bridge`（独立） | 启动时用于核对超时对齐的服务名 |
+| `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge`（插件）/ `dsh-bridge`（独立） | 启动与设置面板用于核对宿主超时配置（含 `-1` 与后台模式）的服务名 |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | 覆盖 Antigravity 配置目录路径 |
 
 ---
 
-## 凭据读取与隐私边界
+## 凭据读取、安全加固与隐私边界
 
-- **凭据来源**：按需读取 `~/.dsh/.credentials.yaml` 中的 `refs.<apiKeyEnv>`，未找到时回退到环境变量 `process.env[apiKeyEnv]`。
-- **使用范围**：桥接进程仅在为 OpenAI 兼容渠道拉取 `GET {baseURL}/models` 时在内存中附带请求头；实际对话请求的鉴权仍完全由 DSH 自身进程处理。
-- **零泄露保证**：任何 API Key、请求头密钥都不会写入 `~/.dsh/agy-bridge.json`，不会出现在日志、标准输出、工具返回文本或设置界面中（界面仅展示布尔状态“已配置 / 未配置”，HTTP 报错也会对敏感字符串脱敏）。
+- **凭据来源与使用范围**：按需读取 `~/.dsh/.credentials.yaml` 中的 `refs.<apiKeyEnv>`（未找到时回退到 `process.env[apiKeyEnv]`），仅在为 OpenAI 兼容渠道拉取 `GET {baseURL}/models` 时在内存中附带请求头；实际对话请求的鉴权仍完全由 DSH 自身进程处理。
+- **临时补丁隔离与早删**：
+  - 每次运行生成的临时运行时补丁均写入私有目录 `~/.dsh/.agy-bridge-tmp/`（目录权限 `0o700`、文件权限 `0o600`），且桥接器启动时会自动清扫已死 PID 遗留的临时文件。
+  - 当桥接 profile 未开启 `patchReload: "live"` 且未挂载 `@deepseek-ai/dsh-hmr`、`@deepseek-ai/dsh-config-editor`、`@deepseek-ai/dsh-plugin-manager` 或 `@deepseek-ai/dsh-web-app` 时，桥接器在收到 DSH 首条 `session` 事件后即刻删除临时补丁文件，将磁盘暴露窗口压缩到毫秒级；若启用了上述热重载/动态配置能力或发生异常退出，则自动退回由 `finally` 在任务结束时兜底删除。
+- **全链路输出脱敏**：最终回答 `answer`（包括纯文本内容与结构化输出）以及所有错误信息（含 HTTP 与子进程报错）均经过统一脱敏处理。收集渠道自定义 HTTP 请求头时，仅采集命中敏感键名模式的请求头（如 `Authorization`、`Cookie`、`*api-key*`、`*token*`、`*secret*` 等，并同步提取 `Bearer` 裸 token），避免 `Content-Type: application/json` 等普通非敏感头误伤正常回答正文。
+- **零泄露保证**：任何 API Key、请求头密钥都不会写入 `~/.dsh/agy-bridge.json`，也不会暴露给侧边栏设置界面（界面仅展示布尔状态“已配置 / 未配置”）。
+
+---
+
+## 进程生命周期与热重载
+
+- **Desktop Hub 全局单例与同生共死机制**：
+  - 在 Antigravity Desktop Hub 中，`agy-dsh-bridge` 作为全局单例常驻运行，跨会话共享同一个桥接进程与并发配额。
+  - 后台 DSH 子进程与 MCP 桥接进程**同生共死**：重启 Antigravity、禁用/开关插件，或重新运行 `node install.mjs`（修改 `mcp_config.json` 会触发 Hub 热重载）均会触发桥接器优雅终止当前所有运行中的后台 DSH 任务。
+  - 已持久化的会话位于 `~/.dsh/sessions`，中断后仍可直接用对应的 `session_id` 续聊恢复。
+- **异常崩溃后的孤儿进程清扫**：
+  - 桥接器使用轻量 pidfile（`~/.dsh/.agy-bridge-tmp/running-children.json`，权限 `0o600`）登记运行中子进程的 PID 与进程启动时间（防止系统 PID 复用误杀）。
+  - 若宿主发生异常崩溃导致子进程未能随父进程退出，桥接器在下次启动时会自动校验并清扫残留的孤儿 DSH 进程。
 
 ---
 
@@ -133,11 +204,21 @@ node install.mjs
 1. **历史记录互通**：通过 `dsh_run` 跑过的任务会保存在 `~/.dsh/sessions` 中，可在 DSH 历史里看到。
 2. **不能用 `dsh_run` 续聊网页端创建的 Preset 会话**：在 DSH Web/Desktop 界面新建的会话通常绑定了 `agentPreset`（例如 `standard`），而 `dsh-headless` 不加载 preset 组合，因此把网页端的 `session_id` 传给 `dsh_run` 会被 DSH 拒绝。只有通过 `agy-bridge` / `headless` 创建的 `session_id` 才能用 `dsh_run` 续聊。
 3. **续聊时 `cwd` 必须一致**：DSH 会严格校验 `--session-id` 对应的工作区 `cwd`。
-4. **避免并发写同一会话**：不要在同一时间从 DSH GUI 和 `dsh_run` 驱动同一个 `session_id`。
+4. **避免跨端并发写同一会话**：桥接器进程内已对同一 `session_id` 加锁，但仍请勿在同一时间从 DSH GUI 和 `dsh_run` 驱动同一个 `session_id`。
 
 ---
 
 ## 自检与开发
+
+### 离线护栏单元测试（零 LLM 额度消耗）
+
+验证超时/双看门狗、并发与防重护栏、临时补丁隔离与早删、输出脱敏、pidfile 清扫及安装器迁移逻辑：
+
+```bash
+npm test
+# 等价于：
+node --test test/v04-guardrails.test.mjs
+```
 
 ### 语法检查与端到端自检
 

@@ -1,8 +1,8 @@
 {
   "name": "agy-dsh-bridge",
   "displayName": "DSH Bridge",
-  "version": "0.3.0",
-  "description": "Bridge DeepSeek Harness (DSH) headless runs and multi-provider model catalogs into Antigravity, with a built-in settings panel.",
+  "version": "0.4.0",
+  "description": "Bridge DeepSeek Harness (DSH) headless runs with native Antigravity background execution and multi-provider model catalogs into Antigravity, with a built-in settings panel.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Use dsh_list_models to inspect available DSH models and the current default",

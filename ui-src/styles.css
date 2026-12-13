@@ -185,6 +185,49 @@ h2 {
   font-size: 0.875rem;
 }
 
+.alert-info {
+  border-color: var(--accent);
+  color: var(--fg-primary);
+}
+
+.guardrails-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.9rem;
+  margin-block-start: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--bg-subtle);
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}
+
+.guardrails-strip:empty {
+  display: none;
+}
+
+.guardrails-title {
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.guardrail-kv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.guardrail-val {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.guardrail-meta {
+  color: var(--fg-muted);
+}
+
 .health-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
@@ -276,6 +319,12 @@ select {
 
 input[aria-invalid="true"] {
   border-color: var(--err);
+}
+
+.field-note {
+  color: var(--fg-muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
 }
 
 .field-error {

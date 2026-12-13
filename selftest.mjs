@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // selftest.mjs — cross-platform end-to-end check of agy-dsh-bridge:
-//   1. Checks Antigravity plugin/standalone mcp_config.json timeout alignment
+//   1. Checks Antigravity plugin/standalone mcp_config.json timeout & background alignment
 //   2. Spawns dsh-mcp.mjs over stdio, checks initialize + resources/list/read + tools/list
 //   3. Tests UI settings RPC round-trip (dsh_settings_view / save / reset) on an isolated temp file
 //   4. Calls dsh_list_models (provider-agnostic)
@@ -26,6 +26,12 @@ import {
 } from './lib/constants.mjs';
 import { resolveDshBinOptional } from './lib/dsh-bin.mjs';
 import {
+  DEFAULT_TIMEOUT,
+  HARD_MAX_TIMEOUT,
+  MAX_TIMEOUT,
+  MIN_TIMEOUT,
+  clampInt,
+  envNumber,
   getBridgeProfileName,
   getDshHome,
   getMcpServerName,
@@ -172,6 +178,18 @@ try {
   if (modelVisible.length !== 2 || !modelVisible.includes('dsh_list_models') || !modelVisible.includes('dsh_run')) {
     throw new Error(`expected only dsh_list_models and dsh_run visible to model, got: ${modelVisible.join(', ')}`);
   }
+  const { effective: expectedEffective } = resolveEffectiveSettings(DSH_HOME);
+  const runTool = allTools.find((t) => t.name === 'dsh_run');
+  const timeoutSchema = runTool?.inputSchema?.properties?.timeout_seconds;
+  if (
+    !timeoutSchema ||
+    timeoutSchema.minimum !== MIN_TIMEOUT ||
+    timeoutSchema.maximum !== expectedEffective.effectiveMaxTimeout
+  ) {
+    throw new Error(
+      `dsh_run timeout_seconds schema mismatch: expected ${MIN_TIMEOUT}..${expectedEffective.effectiveMaxTimeout}, got ${JSON.stringify(timeoutSchema)}`
+    );
+  }
   const viewTool = allTools.find((t) => t.name === 'dsh_settings_view');
   const entrypoints = viewTool?._meta?.['com.google.antigravity/ui']?.entrypoints || [];
   if (!entrypoints.some((e) => e.type === 'global') || !entrypoints.some((e) => e.type === 'aux_pane')) {
@@ -194,17 +212,27 @@ try {
   const viewCall = await request('tools/call', { name: 'dsh_settings_view', arguments: {} });
   assertToolOk(viewCall, 'dsh_settings_view');
   const initialTimeout = viewCall.result.structuredContent?.effective?.defaultTimeout;
+  const viewLimits = viewCall.result.structuredContent?.limits;
+  if (
+    !viewLimits ||
+    viewLimits.minTimeout !== MIN_TIMEOUT ||
+    viewLimits.maxTimeout !== expectedEffective.effectiveMaxTimeout
+  ) {
+    throw new Error(
+      `dsh_settings_view limits mismatch: expected ${MIN_TIMEOUT}..${expectedEffective.effectiveMaxTimeout}, got ${JSON.stringify(viewLimits)}`
+    );
+  }
   const saveCall = await request('tools/call', {
     name: 'dsh_settings_save',
     arguments: {
-      defaultTimeout: 420,
+      defaultTimeout: 2400,
       defaultModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
       defaultReasoningEffort: 'low',
     },
   });
   assertToolOk(saveCall, 'dsh_settings_save');
   if (
-    saveCall.result.structuredContent?.effective?.defaultTimeout !== 420 ||
+    saveCall.result.structuredContent?.effective?.defaultTimeout !== 2400 ||
     saveCall.result.structuredContent?.defaultModel?.provider !== 'deepseek-official' ||
     saveCall.result.structuredContent?.defaultModel?.model !== 'deepseek-flash' ||
     saveCall.result.structuredContent?.defaultModel?.reasoningEffort !== 'low'
@@ -215,7 +243,7 @@ try {
   assertToolOk(resetCall, 'dsh_settings_reset');
   // Restore pre-test temp copy if user originally had custom settings.
   if (existsSync(realSettingsPath)) copyFileSync(realSettingsPath, TEMP_SETTINGS);
-  console.log(`UI settings round-trip ok (initial timeout=${initialTimeout}s)`);
+  console.log(`UI settings round-trip ok (initial timeout=${initialTimeout}s, range=${viewLimits.minTimeout}..${viewLimits.maxTimeout}s)`);
 
   // 2. dsh_list_models
   console.log('\n[2/8] Testing dsh_list_models (refresh=true) …');
@@ -384,8 +412,12 @@ try {
   clearTimeout(cancelFallbackTimer);
   progressListeners.delete(cancelToken);
   if (cancelRes.error) throw new Error(`cancel returned JSON-RPC error: ${JSON.stringify(cancelRes.error)}`);
-  if (cancelRes.result?.isError !== true || cancelRes.result?.structuredContent?.cancelled !== true) {
-    throw new Error(`expected cancelled=true & isError=true, got: ${JSON.stringify(cancelRes.result)}`);
+  if (
+    cancelRes.result?.isError !== true ||
+    cancelRes.result?.structuredContent?.cancelled !== true ||
+    cancelRes.result?.structuredContent?.termination_reason !== 'cancelled'
+  ) {
+    throw new Error(`expected cancelled=true, termination_reason="cancelled" & isError=true, got: ${JSON.stringify(cancelRes.result)}`);
   }
   const pingRes = await request('ping');
   if (pingRes.error) throw new Error('ping failed after cancel');
@@ -465,6 +497,7 @@ function cleanupAndExit(code) {
 }
 
 function checkMcpConfig() {
+  const { effective, overrides } = resolveEffectiveSettings(DSH_HOME);
   const candidates = [
     { file: getPluginMcpConfigPath(), keys: [DEFAULT_MCP_SERVER_KEY, getMcpServerName()], label: 'plugin mcp_config.json' },
     { file: getStandaloneMcpConfigPath(), keys: [getMcpServerName(), DEFAULT_MCP_SERVER_KEY], label: 'standalone mcp_config.json' },
@@ -475,17 +508,48 @@ function checkMcpConfig() {
       const cfg = JSON.parse(readFileSync(cand.file, 'utf8').replace(/^\uFEFF/, ''));
       for (const k of cand.keys) {
         const entry = cfg?.mcpServers?.[k];
-        if (!entry) continue;
-        const agyTimeout = Number(entry.timeoutSeconds);
-        const bridgeTimeout = Number(entry.env?.DSH_BRIDGE_TIMEOUT ?? 600);
+        if (!entry || typeof entry !== 'object') continue;
+        const rawTimeout = entry.timeoutSeconds;
+        const agyTimeout = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) ? rawTimeout : Number.NaN;
+        const rawEntryMax = envNumber(entry.env?.DSH_BRIDGE_MAX_TIMEOUT, undefined);
+        const entryMax =
+          rawEntryMax !== undefined
+            ? clampInt(rawEntryMax, effective.effectiveMaxTimeout, MAX_TIMEOUT, HARD_MAX_TIMEOUT)
+            : effective.effectiveMaxTimeout;
+        const rawEntryTimeout = envNumber(entry.env?.DSH_BRIDGE_TIMEOUT, undefined);
+        const effectiveTimeout =
+          overrides.defaultTimeout !== undefined
+            ? Math.min(overrides.defaultTimeout, entryMax)
+            : rawEntryTimeout !== undefined
+              ? clampInt(rawEntryTimeout, DEFAULT_TIMEOUT, MIN_TIMEOUT, entryMax)
+              : effective.defaultTimeout;
+        const bg = entry?.tools?.dsh_run?.background;
+        const bgLabel = typeof bg === 'string' && bg ? bg : '(unset)';
+
         if (!Number.isFinite(agyTimeout)) {
-          console.log(`! ${cand.label} "${k}" has no timeoutSeconds set.`);
-        } else if (agyTimeout < 900) {
-          console.log(`! ${cand.label} "${k}" timeoutSeconds=${agyTimeout} (< 900).`);
-        } else if (Number.isFinite(bridgeTimeout) && bridgeTimeout > agyTimeout - 60) {
-          console.log(`! warning (${cand.label}): DSH_BRIDGE_TIMEOUT (${bridgeTimeout}s) > timeoutSeconds - 60 (${agyTimeout - 60}s).`);
+          console.log(
+            `! warning (${cand.label} "${k}"): timeoutSeconds is not set. Re-run \`node install.mjs\` to migrate to timeoutSeconds: -1.`
+          );
+        } else if (agyTimeout < 0) {
+          console.log(
+            `mcp_config ok (${cand.label}) · timeoutSeconds=${agyTimeout} (unlimited) · defaultTimeout=${effectiveTimeout}s · dsh_run.background=${bgLabel}`
+          );
+        } else if (agyTimeout < effectiveTimeout + 60) {
+          console.log(
+            `! warning (${cand.label} "${k}"): timeoutSeconds=${agyTimeout}s < defaultTimeout + 60 (${effectiveTimeout + 60}s); ` +
+              'Antigravity may abort before DSH finishes. Re-run `node install.mjs` to migrate to timeoutSeconds: -1.'
+          );
         } else {
-          console.log(`mcp_config ok (${cand.label}) · timeoutSeconds=${agyTimeout} · DSH_BRIDGE_TIMEOUT=${bridgeTimeout}s`);
+          console.log(
+            `mcp_config ok (${cand.label}) · timeoutSeconds=${agyTimeout}s · defaultTimeout=${effectiveTimeout}s · dsh_run.background=${bgLabel}`
+          );
+        }
+
+        if (bg !== 'always') {
+          console.log(
+            `! warning (${cand.label} "${k}"): tools.dsh_run.background is ${bgLabel} ` +
+              '(expected "always" for Antigravity native background mode). Re-run `node install.mjs` to migrate.'
+          );
         }
         return;
       }

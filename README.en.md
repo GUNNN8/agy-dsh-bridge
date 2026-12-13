@@ -2,26 +2,32 @@
 
 [简体中文](./README.md) | **English**
 
-A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`), complete with multi-provider model discovery and an interactive **DSH Bridge** settings panel in Antigravity's sidebar.
+A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, and an interactive **DSH Bridge** settings panel in Antigravity's sidebar.
 
 ---
 
 ## Key Features
 
 - **Zero runtime npm dependencies**: Runs solely on Node.js built-in modules (`>= 20`) and the `@deepseek-ai/dsh` installation already present on your machine (including its internal `yaml` parser).
-- **Minimal, context-isolated tool surface for the AI model**:
+- **Minimal, context-isolated tool surface for the AI model (2 tools only)**:
   - `dsh_list_models`: Lists available chat models across all providers configured in your DSH source profile (live `GET /models` with 60s cache + static fallback for OpenAI-compatible endpoints) plus built-in `deepseek-official`, along with the current DSH default model.
   - `dsh_run`: Sends a task via `stdin` (no Windows 32 KB command-line limit) to headless DSH and returns the final answer + `session_id` for continuation. Prompt instructions ensure Antigravity invokes DSH only when you explicitly ask for it.
+- **Native Async Background Mode in Antigravity (v0.4.0)**:
+  - Through the plugin's `mcp_config.json` (`timeoutSeconds: -1` and `tools.dsh_run.background: "always"`), every `dsh_run` call in Antigravity **immediately returns a background task ID**, letting the main agent keep working on other tasks without blocking; once DSH finishes, Antigravity automatically pushes the result and wakes the main agent.
+  - The bridge continuously reports turns, tool calls, elapsed time, and time since the last event via `notifications/progress`, streaming directly into Antigravity's native background task log. Inspect live progress or cancel mid-run via `manage_task` (cancellation dispatches `notifications/cancelled` within milliseconds to terminate the full DSH child process tree).
+  - **Seamless backward compatibility**: Standard MCP clients that do not support `tools.<name>.background` automatically call `dsh_run` synchronously as usual.
+- **Built-in Long-Run Guardrails (Timeouts, Watchdogs, Concurrency & Dedup)**:
+  - Configurable execution timeout (default `1800`s, standard range `10`–`3600`s, advanced ceiling `7200`s), startup watchdog (`180`s), and idle watchdog (default `1200`s, auto-raised to at least `1800`s for `xhigh`/`max` reasoning effort), plus global concurrency capping, in-process per-session locking, and duplicate submission protection.
 - **Visual Antigravity Sidebar Plugin (MCP App)**:
   - Registers as an Antigravity plugin (`agy-dsh-bridge`) with a **DSH Bridge** entrypoint in the **left sidebar** and the **side pane `+` menu**.
-  - Lets you inspect DSH environment health, pick a primary provider, adjust default timeout & permission mode, toggle Office/free-search mounting, and select MCP servers to sync from your DSH `web` profile with checkboxes—without editing JSON files by hand.
-  - UI-only tools use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean.
+  - Lets you inspect DSH environment health and host background/timeout status, pick a primary provider, adjust default timeout (`10`–`3600`s) & permission mode, toggle Office/free-search mounting, and select MCP servers to sync from your DSH `web` profile with checkboxes—without editing JSON files by hand.
+  - UI-only tools use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean (`dsh_list_models` and `dsh_run` only).
 - **Multi-provider & `deepseek-official` friendly**:
   - Works out of the box if you only use `deepseek-official`, or with any custom providers declared under `llm-pi-ai` in your DSH `web` profile.
   - Supports both `provider/model` (e.g., `deepseek-official/deepseek-flash`, `openrouter/anthropic/claude-sonnet-4`) and bare `model` names.
 - **Cross-platform (Windows / macOS / Linux)**:
   - Automatically discovers `@deepseek-ai/dsh/lib/bin.js` from `DSH_BIN`, Windows `%APPDATA%\npm`, Node prefix, `PATH` (resolving symlinks with `realpathSync`), and `npm root -g`.
-  - Supports `notifications/progress` (15s heartbeat + tool call events) and `notifications/cancelled` (kills the full DSH process tree).
+  - Supports `notifications/progress` (15s heartbeat + live tool call events) and `notifications/cancelled` (kills the full DSH process tree across platforms).
 
 ---
 
@@ -51,22 +57,40 @@ By default (`--mode plugin`), `install.mjs` updates three locations safely and i
 
 1. **DSH profile (`~/.dsh/profiles/agy-bridge/`)**: Created once from DSH's built-in `headless` template.
 2. **Profile patch (`~/.dsh/profiles/agy-bridge/cordis.patch.yml`)**: Updates only the managed `# >>> agy-dsh-bridge ... # <<< agy-dsh-bridge` block to re-enable `credentials`, `authorization`, and `deepseek-account` (disabled by default in `headless`) so credentials saved in DSH GUI work seamlessly.
-3. **Antigravity plugin (`~/.gemini/config/plugins/agy-dsh-bridge/`)**: Installs `plugin.json`, `assets/logo.svg`, `README.md`, and `mcp_config.json` (merge-updating `timeoutSeconds` and custom `env`). If you previously registered a standalone `"dsh-bridge"` server in `~/.gemini/config/mcp_config.json`, `install.mjs` backs it up, migrates your custom `env`/`timeoutSeconds`, and removes the duplicate standalone entry.
+3. **Antigravity plugin (`~/.gemini/config/plugins/agy-dsh-bridge/`)**: Installs `plugin.json`, `assets/logo.svg`, `README.md`, and `mcp_config.json` (configuring `timeoutSeconds: -1` and `tools.dsh_run.background: "always"`, while preserving custom `env`). If you previously registered a standalone `"dsh-bridge"` server in `~/.gemini/config/mcp_config.json`, `install.mjs` backs it up, migrates your custom configuration, and removes the duplicate standalone entry.
 
-> **Standalone MCP mode (without plugin UI)**: Run `node install.mjs --mode standalone` to register directly in `~/.gemini/config/mcp_config.json` instead.
+### Upgrading from v0.3.x
 
-Restart Antigravity (or refresh MCP servers) after installation so it picks up the plugin and sidebar entry.
+To upgrade from v0.3.x, simply re-run `node install.mjs`:
+- The installer smoothly migrates any legacy positive `timeoutSeconds` value (such as `900`) to `-1` and writes `tools.dsh_run.background: "always"` into `mcp_config.json` to enable Antigravity's native async background mode and long-run timeouts.
+- If you intentionally want to keep a custom positive `timeoutSeconds` value, pass `--keep-timeout`:
+  ```bash
+  node install.mjs --keep-timeout
+  ```
+- **Hot-reload notice**: Re-running `node install.mjs` updates `mcp_config.json` and triggers an Antigravity Desktop Hub hot reload, gracefully stopping any currently running background DSH tasks (see [Process Lifecycle & Hot Reload](#process-lifecycle--hot-reload)).
+
+> **Standalone MCP mode (without plugin UI)**: Run `node install.mjs --mode standalone` to register directly in `~/.gemini/config/mcp_config.json` instead (supports the same upgrade migration and `--keep-timeout` flag).
+
+Restart Antigravity (or wait for Hub hot reload / refresh MCP servers) after installation so it picks up the plugin and sidebar entry.
 
 ---
 
 ## Usage
 
+### Native Async Background Mode in Antigravity
+
+By default, the Antigravity plugin configures `timeoutSeconds: -1` and `tools.dsh_run.background: "always"`:
+- **Instant non-blocking dispatch**: Every `dsh_run` call immediately returns an Antigravity native background task ID so the main agent can proceed with other work right away. When DSH finishes in the background, Antigravity automatically delivers the result and wakes the main agent—no manual or model-driven polling needed.
+- **Live progress & mid-run cancellation**: The bridge continuously streams turn counts, tool calls, elapsed time, and time since the last event via `notifications/progress` straight into Antigravity's native background task log. You or the main agent can inspect live progress or cancel the task via `manage_task`; cancellation fires `notifications/cancelled` within milliseconds and terminates the entire DSH child process tree.
+- **Standard MCP client compatibility**: Clients that do not support `tools.<name>.background` automatically fall back to calling `dsh_run` synchronously.
+
 ### Sidebar Settings Panel
 
-Open **DSH Bridge** from Antigravity's **left sidebar** or the **side pane `+` menu**. You can configure:
-- **Default model & reasoning effort**: Searchable grouped picker across all configured providers, `deepseek-official`, and `deepseek-account` (if signed in), or keep `Auto` to follow DSH's source profile default (saved only in `~/.dsh/agy-bridge.json`, leaving your DSH GUI default untouched)
-- **Default timeout** (`10`–`840` seconds) and **Default permission mode** (`read-only`, `workspace-write`, `auto`, `danger-full-access`)
-- **Advanced routing & diagnostics**: Source DSH profile (`webProfile`, default `web`), primary query provider (`primaryProvider`) for bare model names, and per-provider credential/endpoint status
+Open **DSH Bridge** from Antigravity's **left sidebar** or the **side pane `+` menu**. You can configure and inspect:
+- **Runtime & native background status**: Shows DSH detection health, host `mcp_config.json` timeout alignment (`timeoutSeconds: -1` unlimited), and native background mode (`tools.dsh_run.background: "always"`) status; misalignment warnings appear when `timeoutSeconds` is omitted (host default `180`s) or set to a positive value below the bridge timeout plus `60`s headroom.
+- **Default model & reasoning effort**: Searchable grouped picker across all configured providers, `deepseek-official`, and `deepseek-account` (if signed in), or keep `Auto` to follow DSH's source profile default (saved only in `~/.dsh/agy-bridge.json`, leaving your DSH GUI default untouched).
+- **Default timeout** (standard range `10`–`3600` seconds, default `1800`s; raisable up to `7200`s via `DSH_BRIDGE_MAX_TIMEOUT`) and **Default permission mode** (`read-only`, `workspace-write`, `auto`, `danger-full-access`).
+- **Advanced routing & diagnostics**: Source DSH profile (`webProfile`, default `web`), primary query provider (`primaryProvider`) for bare model names, and per-provider credential/endpoint status.
 - **Capabilities & MCP Server Sync**: Conditional toggles for DSH's built-in Office suite and `dsh-free-search` (shown only when detected in your DSH installation), plus checkboxes automatically populated from `@deepseek-ai/dsh-mcp-client` entries in your source profile (entries marked `disabled: true` or missing their executable/URL are automatically skipped).
 
 Settings saved in the UI are written to `~/.dsh/agy-bridge.json` (no API keys are ever stored there) and take effect immediately on the next `dsh_list_models` or `dsh_run` call.
@@ -77,8 +101,36 @@ Settings saved in the UI are written to `~/.dsh/agy-bridge.json` (no API keys ar
 
 Antigravity will only invoke DSH when you explicitly request it, for example:
 - *"Use `dsh_list_models` to check what DSH models are available."*
-- *"Use `dsh_run` with `cwd` set to this repo to get DSH's second opinion on `src/auth`."*
+- *"Use `dsh_run` with `cwd` set to this repo to review `src/auth` in the background while we continue implementing the next feature."*
 - *"Continue `session_id=...` with `dsh_run` and ask DSH to write unit tests."*
+
+---
+
+## Timeouts, Watchdogs & Concurrency Guardrails
+
+To keep long-running background tasks (such as large-repo reviews or high-effort reasoning) reliable and bounded, v0.4.0 enforces built-in timeout, watchdog, concurrency, and deduplication guardrails inside the bridge:
+
+### Execution Timeout & Dual Watchdogs
+
+| Guardrail | Default | Range / Toggle | Environment Variable |
+|---|---|---|---|
+| **Execution Timeout** | `1800`s (30 min) | Standard `10`–`3600`s (60 min); advanced ceiling up to `7200`s | `DSH_BRIDGE_TIMEOUT` / `DSH_BRIDGE_MAX_TIMEOUT` |
+| **Startup Watchdog** | `180`s | `10`–`600`s; `0` disables | `DSH_BRIDGE_STARTUP_TIMEOUT` |
+| **Idle Watchdog** | `1200`s (20 min) | `60`–`3600`s; `0` disables (auto `>= 1800`s for `xhigh`/`max` when enabled) | `DSH_BRIDGE_IDLE_TIMEOUT` |
+
+Key behavioral rules:
+1. **Startup watchdog**: If no initial `session` event arrives within the configured window (default `180`s) after spawning DSH, the bridge terminates the process early to prevent hung startups.
+2. **Idle watchdog & deep reasoning protection**:
+   - Because `dsh --json` emits output only at step commit points, `stdout` stays quiet during a single deep-reasoning step. When `reasoning_effort` is `xhigh` or `max` and the idle watchdog is enabled (`> 0`), the effective idle threshold is automatically raised to **at least `1800` seconds** to prevent false kills.
+   - **Strict reset signal**: Only complete lines written to the DSH child process's `stdout` reset the idle timer. Neither the bridge's own 15-second progress heartbeat nor child `stderr` output resets it (so repeated 429/network retry spam on `stderr` cannot mask a true stall).
+   - **Auto-disable when `idle >= timeout`**: Whenever the effective idle watchdog is `>=` the task's total timeout, the idle watchdog is treated as automatically disabled and the result header reports `idle=off(>=timeout)`, avoiding conflicting timers.
+3. **Partial-progress recovery hint**: When a task is stopped by total timeout or a watchdog after a session has already been created, the result header prominently includes the `session_id` along with a resume-and-summarize hint so you can recover findings gathered so far at minimal cost.
+
+### Concurrency Cap & Deduplication Guardrails
+
+- **Global concurrency cap**: Allows at most **`3`** concurrent `dsh_run` tasks globally by default (configurable via `DSH_BRIDGE_MAX_CONCURRENT`, range `1`–`5`). Requests over the limit are **rejected immediately without queuing** and return a list of currently active tasks (workspace, session, elapsed time) so you can retry once a completion notification arrives.
+- **In-process per-session lock**: Concurrent executions targeting the same `session_id` are rejected within the bridge process to prevent session corruption.
+- **New-session duplicate submission guard**: Submitting a new-session request whose `(task, cwd)` exactly matches an already running task is rejected immediately, preventing accidental duplicate submissions in always-async mode.
 
 ---
 
@@ -86,7 +138,7 @@ Antigravity will only invoke DSH when you explicitly request it, for example:
 
 | Mode | Behavior | Risk Level |
 |---|---|---|
-| `read-only` *(default)* | Read files under `cwd` only; cannot write files or run mutating commands. | Low |
+| `read-only` *(default)* | Read files under `cwd` only; cannot write files or run mutating commands. | Low *(recommended default, ideal for parallel background reviews)* |
 | `workspace-write` | Edit files under `cwd` and run commands inside DSH's sandbox. | Moderate |
 | `auto` | Mounts `@deepseek-ai/dsh-experimental-auto-review`: an LLM reviewer inspects each tool call against your prompt before **unsandboxed** execution. | **Elevated** — LLM review is probabilistic, not a strict OS sandbox. Prefer `workspace-write` when possible. |
 | `danger-full-access` | **Unfiltered full host access** with **no sandbox** and **no Auto Review**. | **High Risk** — can read/modify/delete anything your OS user can access. Use only when explicitly required in trusted environments. |
@@ -108,22 +160,41 @@ Saved UI overrides in `~/.dsh/agy-bridge.json` take precedence over environment 
 | `DSH_BRIDGE_PROVIDER` | *(follows DSH default)* | Primary provider searched first for bare model names |
 | `DSH_BRIDGE_MODEL` | *(follows source profile)* | Optional `provider/model` default override when `dsh_run` omits `model` |
 | `DSH_BRIDGE_EFFORT` | *(follows model/profile)* | Optional default `reasoning_effort` override (`off`..`max`) |
-| `DSH_BRIDGE_TIMEOUT` | `600` | Default per-task timeout in seconds (`10`–`840`, leaving headroom under Antigravity's `900s` cap) |
+| `DSH_BRIDGE_TIMEOUT` | `1800` | Default per-task timeout in seconds (standard range `10`–`3600`; capped by `DSH_BRIDGE_MAX_TIMEOUT`) |
+| `DSH_BRIDGE_MAX_TIMEOUT` | `3600` | Advanced upper cap for per-task timeout in seconds, raisable up to `7200` |
+| `DSH_BRIDGE_STARTUP_TIMEOUT` | `180` | Startup watchdog in seconds (`10`–`600`, `0` disables); kills if no initial `session` event arrives after spawn |
+| `DSH_BRIDGE_IDLE_TIMEOUT` | `1200` | Idle watchdog in seconds (`60`–`3600`, `0` disables); auto-raised to `>= 1800` for `xhigh`/`max` when enabled; reset only by DSH `stdout` complete lines |
+| `DSH_BRIDGE_MAX_CONCURRENT` | `3` | Global maximum concurrent `dsh_run` executions (`1`–`5`); excess calls fail fast without queuing |
 | `DSH_BRIDGE_PERMISSION_MODE` | `read-only` | Default `permission_mode` when omitted in `dsh_run` |
 | `DSH_BRIDGE_SYNC_MCP` | *(empty — none)* | Comma-separated `@deepseek-ai/dsh-mcp-client` row `id` / `serverName` values to sync from the source profile, or `*` for all enabled & valid entries |
 | `DSH_BRIDGE_OFFICE` | `true` | Set `0` or `false` to disable mounting DSH's built-in Office suite |
 | `DSH_BRIDGE_FREE_SEARCH` | `true` | Set `0` or `false` to disable mounting `dsh-free-search` |
 | `DSH_BRIDGE_SETTINGS` | `~/.dsh/agy-bridge.json` | Custom path for persisted UI settings JSON |
-| `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge` (plugin) / `dsh-bridge` (standalone) | Server key checked for timeout alignment warnings |
+| `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge` (plugin) / `dsh-bridge` (standalone) | Server key checked on startup and in the settings panel for host timeout (`-1`) & background status |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | Override Antigravity config directory |
 
 ---
 
-## Security & Credential Boundaries
+## Security Hardening & Credential Boundaries
 
-- **Credentials are read from `~/.dsh/.credentials.yaml` (`refs.<apiKeyEnv>`)** with fallback to `process.env[apiKeyEnv]`.
-- The bridge reads a provider's API key in memory **only** to send `Authorization: Bearer ...` when calling `GET {baseURL}/models` for live OpenAI-compatible discovery; actual model inference credentials are resolved by DSH itself.
-- API keys and secret headers are **never** written to `~/.dsh/agy-bridge.json`, returned in `dsh_list_models` / `dsh_run` outputs, exposed to the settings UI (which sees only boolean `Configured` / `Missing`), or printed in logs/error messages (HTTP errors are actively redacted).
+- **Credentials & scope**: Credentials are read on demand from `~/.dsh/.credentials.yaml` (`refs.<apiKeyEnv>`) with fallback to `process.env[apiKeyEnv]`. The bridge reads a provider's API key in memory **only** to send `Authorization: Bearer ...` when calling `GET {baseURL}/models` for live OpenAI-compatible discovery; actual model inference credentials are resolved by DSH itself.
+- **Isolated temporary runtime patches & early deletion**:
+  - Per-run temporary runtime patches are written inside a private directory `~/.dsh/.agy-bridge-tmp/` (directory mode `0o700`, file mode `0o600`), and stale files left behind by dead PIDs are swept automatically on bridge startup.
+  - When the bridge profile does not set `patchReload: "live"` and does not mount `@deepseek-ai/dsh-hmr`, `@deepseek-ai/dsh-config-editor`, `@deepseek-ai/dsh-plugin-manager`, or `@deepseek-ai/dsh-web-app`, the temporary patch file is deleted immediately upon receiving the first `session` event—shrinking the on-disk exposure window to milliseconds. When any of those live-reload/config capabilities are active (or on abnormal exit), deletion automatically falls back to `finally` at task completion.
+- **End-to-end output redaction**: Final `answer` payloads (both plain text and structured output) as well as all error messages (HTTP and subprocess failures) are consistently redacted for secrets and sensitive headers. When scanning custom provider HTTP headers, only sensitive header keys (such as `Authorization`, `Cookie`, `*api-key*`, `*token*`, `*secret*`, including bare tokens extracted from `Bearer` values) are added to the redaction set, so non-sensitive headers like `Content-Type: application/json` never cause false-positive redaction in normal answer text.
+- **Zero-leak guarantee**: API keys and secret headers are **never** written to `~/.dsh/agy-bridge.json` or exposed to the settings UI (which sees only boolean `Configured` / `Missing`).
+
+---
+
+## Process Lifecycle & Hot Reload
+
+- **Global singleton & shared lifecycle in Desktop Hub**:
+  - In Antigravity Desktop Hub, `agy-dsh-bridge` runs as a global singleton shared across sessions (sharing the global concurrency limit).
+  - Background DSH child processes share the lifecycle of the MCP bridge process: restarting Antigravity, disabling/toggling the plugin, or re-running `node install.mjs` (which modifies `mcp_config.json` and triggers a Hub hot reload) gracefully terminates all currently running background DSH tasks.
+  - Sessions already persisted under `~/.dsh/sessions` remain intact and can still be resumed using their `session_id`.
+- **Crash-safe orphan process cleanup**:
+  - The bridge tracks active children in a lightweight pidfile (`~/.dsh/.agy-bridge-tmp/running-children.json`, mode `0o600`) recording both PID and process start time (to guard against OS PID reuse).
+  - If the host crashes abnormally and leaves orphaned DSH processes behind, the bridge automatically verifies and cleans them up on its next startup.
 
 ---
 
@@ -133,13 +204,23 @@ Both the `web` profile and `agy-bridge` persist conversation logs under `~/.dsh/
 1. **Sessions appear in DSH history**: Tasks run through `dsh_run` are recorded under `~/.dsh/sessions` and can be inspected in DSH.
 2. **Preset-based `web` sessions cannot be resumed via `dsh_run`**: Sessions created in the DSH Web/Desktop UI record an `agentPreset` (e.g., `standard`). Because `dsh-headless` does not compose preset rosters, passing a Web UI `session_id` to `dsh_run` will fail with an adoptability error. Only resume `session_id` values created by `agy-bridge` (or `headless`).
 3. **`cwd` must match on resume**: DSH enforces that `cwd` equals the directory recorded when the session was created.
-4. **Avoid concurrent writes**: Do not drive the same `session_id` simultaneously from DSH GUI and `dsh_run`.
+4. **Avoid cross-client concurrent writes**: Although the bridge enforces an in-process per-session lock for `dsh_run`, do not drive the same `session_id` simultaneously from DSH GUI and `dsh_run`.
 
 ---
 
 ## Verification & Development
 
-### Run self-tests
+### Offline guardrails unit tests (zero LLM quota)
+
+Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patch isolation & early deletion, output redaction, pidfile cleanup, and installer migration without calling any LLM:
+
+```bash
+npm test
+# Equivalent to:
+node --test test/v04-guardrails.test.mjs
+```
+
+### Syntax check & live end-to-end self-tests
 
 ```bash
 node --check dsh-mcp.mjs

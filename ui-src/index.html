@@ -30,7 +30,9 @@
       <section class="card" aria-labelledby="health-heading">
         <h2 id="health-heading">Environment Status</h2>
         <dl id="health-grid" class="health-grid"></dl>
+        <div id="guardrails-strip" class="guardrails-strip" aria-label="Active guardrails"></div>
         <p id="timeout-warning" class="alert alert-warning" hidden></p>
+        <p id="host-upgrade-hint" class="alert alert-info" hidden></p>
       </section>
 
       <form id="settings-form" aria-labelledby="page-title" novalidate>
@@ -129,18 +131,20 @@
 
           <div class="field">
             <label for="default-timeout" id="lbl-default-timeout">Default run timeout (seconds)</label>
-            <span id="hint-default-timeout" class="hint">Allowed range: 10 to 840 seconds (leaves headroom under Antigravity's 900s cap).</span>
+            <span id="hint-default-timeout" class="hint">Default: 1800s (30 min). Standard range: 10–3600s (native background runs do not block the main agent; raise up to 7200s via DSH_BRIDGE_MAX_TIMEOUT).</span>
             <input
               id="default-timeout"
               name="defaultTimeout"
               type="number"
               min="10"
-              max="840"
+              max="3600"
               step="1"
+              placeholder="1800"
               inputmode="numeric"
-              aria-describedby="hint-default-timeout err-default-timeout"
+              aria-describedby="hint-default-timeout note-timeout-idle err-default-timeout"
               required
             />
+            <span id="note-timeout-idle" class="field-note" hidden></span>
             <span id="err-default-timeout" class="field-error" hidden></span>
           </div>
 
