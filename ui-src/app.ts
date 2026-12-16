@@ -160,7 +160,8 @@ const DEFAULT_LIMITS: ResolvedLimits = {
 const I18N = {
   en: {
     subtitle: 'Configure how Antigravity runs DeepSeek Harness (DSH) and discovers models.',
-    refresh: 'Test & Refresh',
+    refresh: 'Refresh',
+    refreshTitle: 'Test & refresh model catalog and environment status',
     langBtn: '中文',
     healthHeading: 'Environment Status',
     modelHeading: 'Model & Provider',
@@ -240,7 +241,8 @@ const I18N = {
   },
   zh: {
     subtitle: '可视化调整 Antigravity 调用 DeepSeek Harness (DSH) 的默认模型、权限与同步插件。',
-    refresh: '刷新检测模型',
+    refresh: '刷新',
+    refreshTitle: '刷新检测模型与运行环境状态',
     langBtn: 'EN',
     healthHeading: '运行环境状态',
     modelHeading: '默认模型与渠道',
@@ -484,7 +486,9 @@ function applyStaticTranslations() {
   const t = I18N[lang];
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   el('page-subtitle').textContent = t.subtitle;
-  el('refresh-btn').textContent = t.refresh;
+  const refreshBtn = el('refresh-btn');
+  refreshBtn.textContent = t.refresh;
+  refreshBtn.title = t.refreshTitle;
   el('lang-toggle').textContent = t.langBtn;
   el('health-heading').textContent = t.healthHeading;
   el('model-heading').textContent = t.modelHeading;
@@ -537,6 +541,7 @@ function addHealthItem(
     const subSpan = document.createElement('span');
     subSpan.className = 'health-sub';
     subSpan.textContent = sub;
+    subSpan.title = sub;
     dd.appendChild(subSpan);
   }
   wrap.append(dt, dd);
@@ -1060,7 +1065,7 @@ function renderSnapshot(snap: Snapshot, preserveDraftSelection = false) {
   for (const mode of modes) {
     const meta = t.permOptions[mode];
     const row = document.createElement('div');
-    row.className = 'radio-row';
+    row.className = mode === 'danger-full-access' ? 'radio-row is-danger-opt' : 'radio-row';
 
     const radio = document.createElement('input');
     radio.type = 'radio';

@@ -201,6 +201,39 @@ interface PickableReply {
   text: string;
 }
 
+interface TraceGroupState {
+  runKey: string;
+  details: HTMLDetailsElement;
+  summaryTextEl: HTMLElement;
+  summaryErrEl: HTMLElement;
+  summaryDurEl: HTMLElement;
+  pulseEl: HTMLElement;
+  railEl: HTMLElement;
+  thinkingCount: number;
+  firstThinkingPreview: string;
+  firstThinkingItem: HTMLDetailsElement | null;
+  toolCounts: Map<string, number>;
+  totalTools: number;
+  runningTools: number;
+  errorTools: number;
+  lastRunningToolLabel: string;
+  firstTs: number;
+  lastTs: number;
+  stepUsage: RunUsage;
+  isLive: boolean;
+  userToggled: boolean;
+}
+
+interface ToolTraceEntry {
+  details: HTMLDetailsElement;
+  statusEl: HTMLElement;
+  body: HTMLElement;
+  toolName: string;
+  target: string;
+  state: 'running' | 'ok' | 'err' | 'ended';
+  group: TraceGroupState;
+}
+
 const MAX_BRINGBACK_CHARS = 16000;
 const MAX_LOCAL_FILE_BYTES = 4 * 1024 * 1024;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 9; // ~56.55
@@ -215,7 +248,7 @@ const UI_STRINGS = {
     newBtn: '+ New',
     newSessionFull: '+ New Session',
     goSettings: 'Open Settings',
-    activeOf: (a: number, max: number) => `${a} / ${max} running`,
+    activeOf: (a: number, max: number) => `Slots ${a}/${max}`,
     emptyActiveTitle: 'No active DSH sessions yet.',
     emptyActiveHint: 'Start a 0-AGY-token session right here, or ask Antigravity to run a task with dsh_run.',
     emptyArchivedTitle: 'No archived sessions.',
@@ -246,32 +279,46 @@ const UI_STRINGS = {
     deleteDiskWarn: 'Irreversible. Do not check if DSH Web currently has this session open.',
     cancelBtn: 'Cancel',
     confirmDeleteBtn: 'Delete',
-    pickHintBtn: 'Pick replies',
-    sendPickedBtn: (n: number) => `Send ${n} to Chat`,
-    copyPickedBtn: (n: number) => `Copy ${n} Selected`,
+    pickHintBtn: 'Quote to Chat',
+    sendPickedBtn: (n: number) => `Quote ${n} to Chat`,
+    copyPickedBtn: (n: number) => `Copy ${n} Quoted`,
     clearPicks: 'Clear',
-    pickReply: 'Select for chat',
-    pickedReply: 'Selected',
+    pickReply: 'Quote',
+    pickedReply: 'Quoted',
     copyReply: 'Copy',
     copiedReply: 'Copied reply.',
-    sentToChatOk: (n: number) => `Attached ${n} selected reply(ies) + session_id to main chat (0 AGY tokens until sent).`,
-    copiedSummaryOk: (n: number) => `Copied ${n} selected reply(ies) + session_id to clipboard.`,
+    sentToChatOk: (n: number) => `Quoted ${n} reply(ies) + session_id to main chat (0 AGY tokens until sent).`,
+    copiedSummaryOk: (n: number) => `Copied ${n} quoted reply(ies) + session_id to clipboard.`,
     scrollBottom: 'Latest',
     thinkingLabel: 'Thinking',
     toolRunning: 'Running',
     toolOk: 'OK',
     toolErr: 'Error',
+    toolEnded: 'Ended',
     toolInputLabel: 'Input',
     toolResultLabel: 'Output',
+    traceThinkingLive: 'Thinking…',
+    traceRunningTool: (label: string) => `Running ${label}…`,
+    traceLiveToolsSuffix: (n: number) => ` · ${n} tool${n === 1 ? '' : 's'}`,
+    traceThoughtAndTools: (n: number, breakdown: string) =>
+      `Thought · ${n} tool${n === 1 ? '' : 's'}${breakdown ? ` (${breakdown})` : ''}`,
+    traceToolsOnly: (n: number, breakdown: string) =>
+      `${n} tool${n === 1 ? '' : 's'}${breakdown ? ` (${breakdown})` : ''}`,
+    traceThinkingCount: (n: number) => `Thought process (${n})`,
+    traceThoughtSingle: 'Thought process',
+    traceErrCount: (n: number) => `${n} err`,
+    toolsShort: (n: number) => `${n} tool${n === 1 ? '' : 's'}`,
+    interimTag: 'Update',
     sourceAgent: 'AGY',
     sourcePanel: 'Sidebar',
-    replyTitle: 'DSH Reply',
-    finalAnswerTitle: 'Final Reply',
+    replyTitle: 'DSH',
+    finalAnswerTitle: 'DSH',
     errorTitle: 'Error',
     turnsCount: (n: number) => `${n} turn${n === 1 ? '' : 's'}`,
     pendingSid: 'initializing…',
     droppedNotice: (n: number) => `${n} earlier events were trimmed by the bounded ring buffer.`,
-    quietBanner: (sec: number) => `Thinking · quiet for ${sec}s (DSH emits at step commit points)`,
+    quietBanner: (sec: number) => `Thinking · quiet ${sec}s (step-commit output)`,
+    quietBannerTip: 'DSH emits progress at step commit points; pauses during deep reasoning are normal.',
     composerPlaceholder: 'Message DSH (Enter to send, Shift+Enter newline, Ctrl+V paste image)…',
     composerBusyPlaceholder: 'This session is running… click Stop or wait for completion.',
     sendBtn: 'Send',
@@ -337,7 +384,7 @@ const UI_STRINGS = {
     newBtn: '+ 新会话',
     newSessionFull: '+ 新建会话',
     goSettings: '前往设置',
-    activeOf: (a: number, max: number) => `${a} / ${max} 运行中`,
+    activeOf: (a: number, max: number) => `并发 ${a}/${max}`,
     emptyActiveTitle: '暂无活跃会话',
     emptyActiveHint: '点击「+ 新建会话」直接与 DSH 零 AGY 额度对话，或在主对话让 Antigravity 调用 dsh_run。',
     emptyArchivedTitle: '暂无已归档会话',
@@ -368,32 +415,46 @@ const UI_STRINGS = {
     deleteDiskWarn: '不可恢复；若 DSH Web 当前正打开此会话，请勿勾选。',
     cancelBtn: '取消',
     confirmDeleteBtn: '确认删除',
-    pickHintBtn: '勾选回复带回',
-    sendPickedBtn: (n: number) => `带回已选 (${n})`,
-    copyPickedBtn: (n: number) => `复制已选 (${n})`,
+    pickHintBtn: '引用到主对话',
+    sendPickedBtn: (n: number) => `引用到对话 (${n})`,
+    copyPickedBtn: (n: number) => `复制引用 (${n})`,
     clearPicks: '清空',
-    pickReply: '勾选带回',
-    pickedReply: '已选带回',
+    pickReply: '引用',
+    pickedReply: '已引用',
     copyReply: '复制',
     copiedReply: '已复制该条回复。',
-    sentToChatOk: (n: number) => `已将选中的 ${n} 条回复与 session_id 挂入主对话输入框（发送前 0 AGY token）。`,
-    copiedSummaryOk: (n: number) => `已复制选中的 ${n} 条回复与 session_id 到剪贴板。`,
+    sentToChatOk: (n: number) => `已将 ${n} 条引用回复与 session_id 附到主对话输入框（发送前 0 AGY token）。`,
+    copiedSummaryOk: (n: number) => `已复制 ${n} 条引用回复与 session_id 到剪贴板。`,
     scrollBottom: '回到底部',
-    thinkingLabel: '思考过程',
+    thinkingLabel: '思考',
     toolRunning: '执行中',
     toolOk: '完成',
     toolErr: '出错',
+    toolEnded: '已结束',
     toolInputLabel: '调用参数',
     toolResultLabel: '返回结果',
+    traceThinkingLive: '思考中…',
+    traceRunningTool: (label: string) => `执行 ${label}…`,
+    traceLiveToolsSuffix: (n: number) => ` · 已调用 ${n} 次工具`,
+    traceThoughtAndTools: (n: number, breakdown: string) =>
+      `已思考 · 调用 ${n} 次工具${breakdown ? `（${breakdown}）` : ''}`,
+    traceToolsOnly: (n: number, breakdown: string) =>
+      `调用 ${n} 次工具${breakdown ? `（${breakdown}）` : ''}`,
+    traceThinkingCount: (n: number) => `思考过程（${n} 段）`,
+    traceThoughtSingle: '思考过程',
+    traceErrCount: (n: number) => `${n} 项出错`,
+    toolsShort: (n: number) => `${n} 次工具`,
+    interimTag: '过程',
     sourceAgent: '主代理',
     sourcePanel: '侧边栏',
-    replyTitle: 'DSH 回复',
-    finalAnswerTitle: '最终回复',
+    replyTitle: 'DSH',
+    finalAnswerTitle: 'DSH',
     errorTitle: '错误',
     turnsCount: (n: number) => `${n} 轮`,
     pendingSid: '建立会话中…',
     droppedNotice: (n: number) => `较早的 ${n} 条事件已由有界环形缓冲自动淘汰。`,
-    quietBanner: (sec: number) => `思考中 · 已静默 ${sec}s（DSH 按步骤提交点输出，深度思考期间属正常现象）`,
+    quietBanner: (sec: number) => `思考中 · 已静默 ${sec}s（DSH 按步提交输出）`,
+    quietBannerTip: 'DSH 按步骤提交点输出，深度思考期间出现静默属正常现象。',
     composerPlaceholder: '向 DSH 发送消息（Enter 发送，Shift+Enter 换行，Ctrl+V 粘贴截图）…',
     composerBusyPlaceholder: '该会话正在运行中，可点击右侧「停止」或等待完成…',
     sendBtn: '发送',
@@ -489,6 +550,41 @@ function fmtRelTime(ts: number, lang: UiLang): string {
     return `${d.getMonth() + 1}/${d.getDate()}`;
   } catch {
     return '';
+  }
+}
+
+function fmtDurationShort(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 1000) return '';
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
+}
+
+function fmtCompactChars(n: number, lang: UiLang): string {
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return lang === 'zh' ? `${n}字` : `${n}ch`;
+}
+
+function formatToolBreakdown(counts: Map<string, number>): string {
+  const entries = [...counts.entries()];
+  if (!entries.length) return '';
+  const shown = entries.slice(0, 3).map(([name, cnt]) => (cnt > 1 ? `${name} ×${cnt}` : name));
+  const extra = entries.length - shown.length;
+  if (extra > 0) shown.push(`+${extra}`);
+  return shown.join(' · ');
+}
+
+function mergeUsageInto(target: RunUsage, src: RunUsage | undefined) {
+  if (!src) return;
+  if (typeof src.inputTokens === 'number') target.inputTokens = (target.inputTokens || 0) + src.inputTokens;
+  if (typeof src.outputTokens === 'number') target.outputTokens = (target.outputTokens || 0) + src.outputTokens;
+  if (typeof src.reasoningTokens === 'number') {
+    target.reasoningTokens = (target.reasoningTokens || 0) + src.reasoningTokens;
+  }
+  if (typeof src.cacheReadTokens === 'number') {
+    target.cacheReadTokens = (target.cacheReadTokens || 0) + src.cacheReadTokens;
   }
 }
 
@@ -625,7 +721,10 @@ export class SessionsController {
   private cursorRunKey: string | null = null;
   private cursorSeq = 0;
   private lastRenderedTextByRun = new Map<string, string>();
-  private toolCards = new Map<string, { details: HTMLDetailsElement; badge: HTMLElement; body: HTMLElement }>();
+  private lastAssistantByRun = new Map<string, { card: HTMLElement; interimBadge: HTMLElement | null; text: string }>();
+  private activeTraceByRun = new Map<string, TraceGroupState>();
+  private tracesByRun = new Map<string, TraceGroupState[]>();
+  private toolEntries = new Map<string, ToolTraceEntry>();
   private turnPrompts = new Map<string, { prompt: string; model: string; turnIndex: number }>();
   private replyRegistry = new Map<string, PickableReply>();
   private pickedReplyIds = new Set<string>();
@@ -997,6 +1096,7 @@ export class SessionsController {
     this.renderComposerControls();
     this.renderContextRing();
     this.renderAttachmentsTray();
+    this.refreshAllTraceSummaries();
     this.tickLiveCounters();
   }
 
@@ -1144,29 +1244,48 @@ export class SessionsController {
       const line2 = document.createElement('div');
       line2.className = 'session-row-meta';
 
-      const sidTag = document.createElement('span');
-      sidTag.className = 'session-sid-tag';
-      sidTag.textContent = s.sessionId ? shortSid(s.sessionId) : t.pendingSid;
-
-      const modelTag = document.createElement('span');
-      modelTag.className = 'session-meta-chip';
-      modelTag.textContent = s.model || `${s.provider}`;
-
-      const turnTag = document.createElement('span');
-      turnTag.className = 'session-meta-chip';
-      turnTag.textContent = t.turnsCount(s.turnCount || 1);
-
-      line2.append(sidTag, modelTag, turnTag);
-
+      const metaParts: Array<{ text: string; mono?: boolean; title?: string }> = [];
+      if (s.model || s.provider) {
+        metaParts.push({ text: s.model || s.provider });
+      }
+      metaParts.push({ text: t.turnsCount(s.turnCount || 1) });
+      if (s.toolCallsCount > 0) {
+        metaParts.push({ text: t.toolsShort(s.toolCallsCount) });
+      }
       if (s.lastContextTokens > 0 && s.contextWindow) {
         const pct = Math.min(100, Math.round((s.lastContextTokens / s.contextWindow) * 100));
-        const ctxTag = document.createElement('span');
-        ctxTag.className = 'session-meta-chip';
-        ctxTag.textContent = `${pct}% ctx`;
-        line2.appendChild(ctxTag);
+        metaParts.push({ text: `${pct}%`, mono: true });
+      }
+      if (!s.sessionId) {
+        metaParts.push({ text: t.pendingSid, mono: true });
+      }
+      if (s.sessionId) {
+        row.title = `${s.title || s.sessionKey}\n${s.sessionId}`;
       }
 
+      metaParts.forEach((part, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.className = 'session-meta-sep';
+          sep.setAttribute('aria-hidden', 'true');
+          sep.textContent = '·';
+          line2.appendChild(sep);
+        }
+        const span = document.createElement('span');
+        span.className = part.mono ? 'session-meta-item is-mono' : 'session-meta-item';
+        span.textContent = part.text;
+        if (part.title) span.title = part.title;
+        line2.appendChild(span);
+      });
+
       body.append(line1, line2);
+
+      if (s.status === 'running' && s.lastActivity) {
+        const liveLine = document.createElement('div');
+        liveLine.className = 'session-row-live';
+        liveLine.textContent = s.lastActivity;
+        body.appendChild(liveLine);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'session-row-actions';
@@ -1185,7 +1304,7 @@ export class SessionsController {
 
       const moreBtn = document.createElement('button');
       moreBtn.type = 'button';
-      moreBtn.className = 'icon-btn icon-btn-sm session-more-btn';
+      moreBtn.className = 'icon-btn icon-btn-ghost icon-btn-sm session-more-btn';
       moreBtn.textContent = '⋯';
       moreBtn.setAttribute('aria-label', `${s.title} actions`);
       moreBtn.addEventListener('click', (e) => {
@@ -1300,7 +1419,10 @@ export class SessionsController {
     this.cursorRunKey = null;
     this.cursorSeq = 0;
     this.lastRenderedTextByRun.clear();
-    this.toolCards.clear();
+    this.lastAssistantByRun.clear();
+    this.activeTraceByRun.clear();
+    this.tracesByRun.clear();
+    this.toolEntries.clear();
     this.turnPrompts.clear();
     this.replyRegistry.clear();
     this.autoScroll = true;
@@ -1341,31 +1463,28 @@ export class SessionsController {
 
     const tone = statusTone(s.status);
     statusBadge.hidden = false;
-    statusBadge.className =
-      tone === 'running'
-        ? 'badge badge-running'
-        : tone === 'ok'
-          ? 'badge badge-ok'
-          : tone === 'warn'
-            ? 'badge badge-warn'
-            : 'badge badge-err';
+    statusBadge.className = `chat-status-pill is-${tone}`;
     statusBadge.textContent = t.statusLabels[s.status] || s.status;
 
     stopBtn.hidden = !s.canCancel;
     moreBtn.hidden = false;
 
+    const cwdChip = this.el('chat-cwd-chip');
+    const cwdName = baseNameOf(s.cwd);
+    cwdChip.textContent = cwdName;
+    cwdChip.title = s.cwd;
+
     const sidChip = this.el<HTMLButtonElement>('chat-sid-chip');
+    const metaSep = this.el('chat-meta-sep');
     if (s.sessionId) {
       sidChip.hidden = false;
       sidChip.textContent = shortSid(s.sessionId);
       sidChip.title = `${t.copySid}: ${s.sessionId}`;
+      metaSep.hidden = !cwdName;
     } else {
       sidChip.hidden = true;
+      metaSep.hidden = true;
     }
-
-    const cwdChip = this.el('chat-cwd-chip');
-    cwdChip.textContent = baseNameOf(s.cwd);
-    cwdChip.title = s.cwd;
 
     this.renderBringBackControls();
   }
@@ -1379,12 +1498,12 @@ export class SessionsController {
     if (count === 0) {
       clearBtn.hidden = true;
       sendBtn.disabled = true;
-      sendBtn.className = 'btn btn-secondary btn-xs';
+      sendBtn.className = 'btn btn-ghost btn-xs chat-bringback-btn';
       sendBtn.textContent = t.pickHintBtn;
     } else {
       clearBtn.hidden = false;
       sendBtn.disabled = false;
-      sendBtn.className = 'btn btn-primary btn-xs';
+      sendBtn.className = 'btn btn-primary btn-xs chat-bringback-btn';
       sendBtn.textContent = this.canUpdateModelContext() ? t.sendPickedBtn(count) : t.copyPickedBtn(count);
     }
   }
@@ -1392,9 +1511,12 @@ export class SessionsController {
   private clearPickedReplies() {
     this.pickedReplyIds.clear();
     const boxes = document.querySelectorAll<HTMLInputElement>('.reply-select-cb');
+    const pickText = this.t().pickReply;
     for (const cb of boxes) {
       cb.checked = false;
       cb.closest('.chat-msg-assistant')?.classList.remove('is-picked');
+      const labelSpan = cb.closest('.reply-select-pill')?.querySelector('span');
+      if (labelSpan) labelSpan.textContent = pickText;
     }
     this.renderBringBackControls();
   }
@@ -1447,7 +1569,11 @@ export class SessionsController {
             turnIndex: turn.turnIndex,
           });
           if (turn.droppedCount) totalDropped += turn.droppedCount;
-          this.appendTurnEvents(turn.runKey, turn.turnIndex, turn.model, turn.events);
+          const isTurnRunning = turn.status === 'running';
+          this.appendTurnEvents(turn.runKey, turn.turnIndex, turn.model, turn.events, isTurnRunning);
+          if (!isTurnRunning) {
+            this.finalizeTurnTraces(turn.runKey, turn.endedAt || undefined);
+          }
         }
         // Drop any stale picked IDs no longer in DOM
         for (const id of [...this.pickedReplyIds]) {
@@ -1470,6 +1596,7 @@ export class SessionsController {
         wantFull = false;
       } else if (payload.mode === 'delta' && payload.delta) {
         const d = payload.delta;
+        const isTurnRunning = d.status === 'running' && payload.session.status === 'running';
         if (d.droppedBeforeCursor > 0) {
           const dropEl = this.el('chat-dropped-notice');
           dropEl.hidden = false;
@@ -1477,7 +1604,10 @@ export class SessionsController {
         }
         if (Array.isArray(d.events) && d.events.length > 0) {
           const turnInfo = this.turnPrompts.get(d.runKey);
-          this.appendTurnEvents(d.runKey, d.turnIndex, turnInfo?.model || payload.session.model, d.events);
+          this.appendTurnEvents(d.runKey, d.turnIndex, turnInfo?.model || payload.session.model, d.events, isTurnRunning);
+        }
+        if (!isTurnRunning) {
+          this.finalizeTurnTraces(d.runKey);
         }
         this.cursorRunKey = d.runKey;
         this.cursorSeq = Math.max(this.cursorSeq, d.nextCursor || 0);
@@ -1490,7 +1620,201 @@ export class SessionsController {
     this.tickLiveCounters();
   }
 
-  private appendTurnEvents(runKey: string, turnIndex: number, modelName: string, events: TimelineEvent[]) {
+  private getOrCreateTraceGroup(
+    runKey: string,
+    ts: number,
+    isLiveTurn: boolean,
+    container: DocumentFragment,
+  ): TraceGroupState {
+    const existing = this.activeTraceByRun.get(runKey);
+    if (existing) {
+      if (isLiveTurn && !existing.isLive) {
+        existing.isLive = true;
+        existing.details.classList.add('is-live');
+        existing.pulseEl.hidden = false;
+      }
+      if (ts > existing.lastTs) existing.lastTs = ts;
+      return existing;
+    }
+
+    const details = document.createElement('details');
+    details.className = `trace-group${isLiveTurn ? ' is-live' : ''}`;
+    details.open = isLiveTurn;
+
+    const summary = document.createElement('summary');
+    summary.className = 'trace-summary';
+
+    const pulseEl = document.createElement('span');
+    pulseEl.className = 'trace-pulse';
+    pulseEl.setAttribute('aria-hidden', 'true');
+    pulseEl.hidden = !isLiveTurn;
+
+    const summaryTextEl = document.createElement('span');
+    summaryTextEl.className = 'trace-summary-text';
+
+    const summaryErrEl = document.createElement('span');
+    summaryErrEl.className = 'trace-summary-err';
+    summaryErrEl.hidden = true;
+
+    const summaryDurEl = document.createElement('span');
+    summaryDurEl.className = 'trace-summary-dur';
+
+    summary.append(pulseEl, summaryTextEl, summaryErrEl, summaryDurEl);
+
+    const railEl = document.createElement('div');
+    railEl.className = 'trace-rail';
+
+    details.append(summary, railEl);
+
+    const group: TraceGroupState = {
+      runKey,
+      details,
+      summaryTextEl,
+      summaryErrEl,
+      summaryDurEl,
+      pulseEl,
+      railEl,
+      thinkingCount: 0,
+      firstThinkingPreview: '',
+      firstThinkingItem: null,
+      toolCounts: new Map(),
+      totalTools: 0,
+      runningTools: 0,
+      errorTools: 0,
+      lastRunningToolLabel: '',
+      firstTs: ts || Date.now(),
+      lastTs: ts || Date.now(),
+      stepUsage: {},
+      isLive: isLiveTurn,
+      userToggled: false,
+    };
+
+    // Only user interaction on <summary> marks userToggled (immune to programmatic details.open changes).
+    summary.addEventListener('click', () => {
+      group.userToggled = true;
+    });
+
+    this.activeTraceByRun.set(runKey, group);
+    let list = this.tracesByRun.get(runKey);
+    if (!list) {
+      list = [];
+      this.tracesByRun.set(runKey, list);
+    }
+    list.push(group);
+    container.appendChild(details);
+    return group;
+  }
+
+  private updateTraceGroupSummary(group: TraceGroupState) {
+    const t = this.t();
+    const breakdown = formatToolBreakdown(group.toolCounts);
+    const isSingleThinking = group.totalTools === 0 && group.thinkingCount === 1;
+    const wasSingleThinking = group.details.classList.contains('is-single-thinking');
+    group.details.classList.toggle('is-single-thinking', isSingleThinking);
+
+    if (group.firstThinkingItem) {
+      if (isSingleThinking) {
+        group.firstThinkingItem.open = true;
+      } else if (wasSingleThinking && group.firstThinkingItem.dataset.userToggled !== '1') {
+        group.firstThinkingItem.open = false;
+      }
+    }
+
+    if (group.isLive) {
+      if (group.runningTools > 0 && group.lastRunningToolLabel) {
+        const suffix = group.totalTools > 1 ? t.traceLiveToolsSuffix(group.totalTools) : '';
+        group.summaryTextEl.textContent = `${t.traceRunningTool(group.lastRunningToolLabel)}${suffix}`;
+      } else if (group.totalTools > 0) {
+        group.summaryTextEl.textContent = `${t.traceThinkingLive}${t.traceLiveToolsSuffix(group.totalTools)}`;
+      } else {
+        group.summaryTextEl.textContent = t.traceThinkingLive;
+      }
+    } else if (group.totalTools > 0) {
+      group.summaryTextEl.textContent =
+        group.thinkingCount > 0
+          ? t.traceThoughtAndTools(group.totalTools, breakdown)
+          : t.traceToolsOnly(group.totalTools, breakdown);
+    } else if (isSingleThinking) {
+      group.summaryTextEl.textContent = t.traceThoughtSingle;
+    } else {
+      group.summaryTextEl.textContent = t.traceThinkingCount(Math.max(1, group.thinkingCount));
+    }
+
+    if (group.errorTools > 0) {
+      group.summaryErrEl.hidden = false;
+      group.summaryErrEl.textContent = t.traceErrCount(group.errorTools);
+    } else {
+      group.summaryErrEl.hidden = true;
+      group.summaryErrEl.textContent = '';
+    }
+
+    const dur = fmtDurationShort(group.lastTs - group.firstTs);
+    group.summaryDurEl.textContent = dur;
+    const usageLine = fmtUsageLine(group.stepUsage);
+    group.summaryDurEl.title = usageLine || '';
+    group.summaryTextEl.title = usageLine ? `${group.summaryTextEl.textContent} · ${usageLine}` : group.summaryTextEl.textContent || '';
+  }
+
+  private closeActiveTrace(runKey: string, collapseIfIdle: boolean) {
+    const group = this.activeTraceByRun.get(runKey);
+    if (!group) return;
+    this.activeTraceByRun.delete(runKey);
+    if (collapseIfIdle && group.runningTools === 0) {
+      group.isLive = false;
+      group.details.classList.remove('is-live');
+      group.pulseEl.hidden = true;
+      if (!group.userToggled) {
+        group.details.open = false;
+      }
+      this.updateTraceGroupSummary(group);
+    }
+  }
+
+  private finalizeTurnTraces(runKey: string, endedAt?: number) {
+    this.activeTraceByRun.delete(runKey);
+    const groups = this.tracesByRun.get(runKey);
+    if (!groups || groups.length === 0) return;
+
+    const t = this.t();
+    for (const [key, entry] of this.toolEntries.entries()) {
+      if (key.startsWith(`${runKey}:`) && entry.state === 'running') {
+        entry.state = 'ended';
+        entry.details.classList.remove('is-running');
+        entry.statusEl.className = 'trace-tool-state is-muted';
+        entry.statusEl.textContent = t.toolEnded;
+      }
+    }
+
+    for (const group of groups) {
+      if (endedAt && endedAt > group.lastTs && group.isLive) {
+        group.lastTs = endedAt;
+      }
+      group.isLive = false;
+      group.runningTools = 0;
+      group.details.classList.remove('is-live');
+      group.pulseEl.hidden = true;
+      if (!group.userToggled) {
+        group.details.open = false;
+      }
+      this.updateTraceGroupSummary(group);
+    }
+  }
+
+  private refreshAllTraceSummaries() {
+    for (const groups of this.tracesByRun.values()) {
+      for (const group of groups) {
+        this.updateTraceGroupSummary(group);
+      }
+    }
+  }
+
+  private appendTurnEvents(
+    runKey: string,
+    turnIndex: number,
+    modelName: string,
+    events: TimelineEvent[],
+    isLiveTurn: boolean,
+  ) {
     const stream = this.el('chat-stream');
     const t = this.t();
     const frag = document.createDocumentFragment();
@@ -1499,32 +1823,30 @@ export class SessionsController {
     for (const ev of events) {
       switch (ev.type) {
         case 'prompt': {
+          this.closeActiveTrace(runKey, true);
           const promptText = ev.text || '';
           const existingMeta = this.turnPrompts.get(runKey);
           if (!existingMeta) {
             this.turnPrompts.set(runKey, { prompt: promptText, model: modelName, turnIndex });
           }
 
-          const card = document.createElement('article');
-          card.className = 'chat-msg chat-msg-user';
+          const wrap = document.createElement('div');
+          wrap.className = 'chat-turn-user';
 
-          const hdr = document.createElement('div');
-          hdr.className = 'tl-head';
-          const left = document.createElement('span');
-          left.className = 'tl-label';
+          const metaRow = document.createElement('div');
+          metaRow.className = 'chat-user-meta';
           const srcLabel = ev.source === 'panel' ? t.sourcePanel : t.sourceAgent;
-          left.textContent = `${srcLabel} · #${turnIndex}`;
-          const time = document.createElement('span');
-          time.className = 'tl-time';
-          time.textContent = fmtClock(ev.ts);
-          hdr.append(left, time);
-          card.appendChild(hdr);
+          metaRow.textContent = `${srcLabel} · ${fmtClock(ev.ts)}`;
+          wrap.appendChild(metaRow);
+
+          const bubble = document.createElement('article');
+          bubble.className = 'chat-msg chat-msg-user';
 
           if (promptText) {
             const body = document.createElement('div');
             body.className = 'tl-prompt-body';
             body.textContent = promptText;
-            card.appendChild(body);
+            bubble.appendChild(body);
           }
 
           if (Array.isArray(ev.attachments) && ev.attachments.length > 0) {
@@ -1536,10 +1858,11 @@ export class SessionsController {
               chip.textContent = `${att.isImage ? '🖼' : '📄'} ${att.relPath || att.name}`;
               chips.appendChild(chip);
             }
-            card.appendChild(chips);
+            bubble.appendChild(chips);
           }
 
-          frag.appendChild(card);
+          wrap.appendChild(bubble);
+          frag.appendChild(wrap);
           appended = true;
           break;
         }
@@ -1547,52 +1870,81 @@ export class SessionsController {
         case 'thinking': {
           const raw = (ev.text || '').trim();
           if (!raw) break;
-          const details = document.createElement('details');
-          details.className = 'tl-card tl-thinking';
+          const group = this.getOrCreateTraceGroup(runKey, ev.ts, isLiveTurn, frag);
+          const preview = raw.replace(/\s+/g, ' ').slice(0, 72);
+          const previewEllipsis = `${preview}${raw.length > 72 ? '…' : ''}`;
+
+          const item = document.createElement('details');
+          item.className = 'trace-item is-thinking';
           const summary = document.createElement('summary');
-          summary.className = 'tl-summary';
-          const preview = raw.replace(/\s+/g, ' ').slice(0, 84);
-          const lbl = document.createElement('span');
-          lbl.className = 'tl-thinking-title';
-          lbl.textContent = `${t.thinkingLabel} · ${preview}${raw.length > 84 ? '…' : ''}`;
-          const time = document.createElement('span');
-          time.className = 'tl-time';
-          time.textContent = fmtClock(ev.ts);
-          summary.append(lbl, time);
+          summary.className = 'trace-item-summary';
+          summary.addEventListener('click', () => {
+            item.dataset.userToggled = '1';
+          });
+
+          const tag = document.createElement('span');
+          tag.className = 'trace-item-tag';
+          tag.textContent = t.thinkingLabel;
+
+          const text = document.createElement('span');
+          text.className = 'trace-thinking-preview';
+          text.textContent = previewEllipsis;
+
+          const lenSpan = document.createElement('span');
+          lenSpan.className = 'trace-thinking-len';
+          lenSpan.textContent = fmtCompactChars(raw.length, this.getLang());
+
+          summary.append(tag, text, lenSpan);
 
           const body = document.createElement('div');
-          body.className = 'tl-thinking-body';
+          body.className = 'trace-thinking-body';
           body.textContent = raw;
-          details.append(summary, body);
-          frag.appendChild(details);
+
+          item.append(summary, body);
+          group.railEl.appendChild(item);
+
+          group.thinkingCount += 1;
+          if (!group.firstThinkingItem) group.firstThinkingItem = item;
+          if (!group.firstThinkingPreview) {
+            group.firstThinkingPreview = raw.replace(/\s+/g, ' ').slice(0, 42) + (raw.length > 42 ? '…' : '');
+          }
+          if (ev.ts > group.lastTs) group.lastTs = ev.ts;
+          this.updateTraceGroupSummary(group);
           appended = true;
           break;
         }
 
         case 'tool_call': {
-          const details = document.createElement('details');
-          details.className = 'tl-card tl-tool';
-          const summary = document.createElement('summary');
-          summary.className = 'tl-summary';
-
-          const left = document.createElement('span');
-          left.className = 'tl-tool-title';
+          const group = this.getOrCreateTraceGroup(runKey, ev.ts, isLiveTurn, frag);
           const toolName = ev.tool || 'tool';
-          left.textContent = ev.inputSummary ? `${toolName}(${ev.inputSummary})` : toolName;
+          const target = ev.inputSummary || '';
 
-          const right = document.createElement('span');
-          right.className = 'tl-summary-right';
-          const badge = document.createElement('span');
-          badge.className = 'badge badge-subtle';
-          badge.textContent = t.toolRunning;
-          const time = document.createElement('span');
-          time.className = 'tl-time';
-          time.textContent = fmtClock(ev.ts);
-          right.append(badge, time);
-          summary.append(left, right);
+          const item = document.createElement('details');
+          item.className = 'trace-item is-tool is-running';
+          const summary = document.createElement('summary');
+          summary.className = 'trace-item-summary';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'trace-tool-name';
+          nameSpan.textContent = toolName;
+
+          summary.appendChild(nameSpan);
+
+          if (target) {
+            const argSpan = document.createElement('span');
+            argSpan.className = 'trace-tool-arg';
+            argSpan.textContent = target;
+            argSpan.title = `${toolName}(${target})`;
+            summary.appendChild(argSpan);
+          }
+
+          const statusEl = document.createElement('span');
+          statusEl.className = 'trace-tool-state is-running';
+          statusEl.textContent = t.toolRunning;
+          summary.appendChild(statusEl);
 
           const body = document.createElement('div');
-          body.className = 'tl-tool-body';
+          body.className = 'trace-tool-body';
           if (ev.inputPreview) {
             const inLbl = document.createElement('div');
             inLbl.className = 'tl-sublabel';
@@ -1603,23 +1955,44 @@ export class SessionsController {
             body.append(inLbl, pre);
           }
 
-          details.append(summary, body);
+          item.append(summary, body);
+          group.railEl.appendChild(item);
+
+          group.totalTools += 1;
+          group.runningTools += 1;
+          group.toolCounts.set(toolName, (group.toolCounts.get(toolName) || 0) + 1);
+          group.lastRunningToolLabel = target ? `${toolName}(${target.slice(0, 28)}${target.length > 28 ? '…' : ''})` : toolName;
+          if (ev.ts > group.lastTs) group.lastTs = ev.ts;
+
           if (ev.callId) {
-            this.toolCards.set(`${runKey}:${ev.callId}`, { details, badge, body });
+            this.toolEntries.set(`${runKey}:${ev.callId}`, {
+              details: item,
+              statusEl,
+              body,
+              toolName,
+              target,
+              state: 'running',
+              group,
+            });
           }
-          frag.appendChild(details);
+          this.updateTraceGroupSummary(group);
           appended = true;
           break;
         }
 
         case 'tool_result': {
           const isErr = ev.status === 'error';
-          const lenStr = typeof ev.length === 'number' ? ` · ${t.chars(ev.length)}` : '';
           const mapKey = ev.callId ? `${runKey}:${ev.callId}` : '';
-          const existing = mapKey ? this.toolCards.get(mapKey) : undefined;
+          const existing = mapKey ? this.toolEntries.get(mapKey) : undefined;
+          const compactLen = typeof ev.length === 'number' && ev.length > 0 ? ` ${fmtCompactChars(ev.length, this.getLang())}` : '';
+
           if (existing) {
-            existing.badge.className = isErr ? 'badge badge-err' : 'badge badge-ok';
-            existing.badge.textContent = `${isErr ? t.toolErr : t.toolOk}${lenStr}`;
+            existing.state = isErr ? 'err' : 'ok';
+            existing.details.classList.remove('is-running');
+            existing.details.classList.add(isErr ? 'is-err' : 'is-ok');
+            existing.statusEl.className = isErr ? 'trace-tool-state is-err' : 'trace-tool-state is-ok';
+            existing.statusEl.textContent = isErr ? `✕ ${t.toolErr}` : `✓${compactLen}`;
+
             const outLbl = document.createElement('div');
             outLbl.className = 'tl-sublabel';
             outLbl.textContent = t.toolResultLabel;
@@ -1629,26 +2002,41 @@ export class SessionsController {
               ? `${ev.error}${ev.preview ? `\n\n${ev.preview}` : ''}`
               : ev.preview || '(empty)';
             existing.body.append(outLbl, pre);
+
+            const grp = existing.group;
+            grp.runningTools = Math.max(0, grp.runningTools - 1);
+            if (isErr) grp.errorTools += 1;
+            if (ev.ts > grp.lastTs) grp.lastTs = ev.ts;
+            this.updateTraceGroupSummary(grp);
+            appended = true;
           } else {
-            const details = document.createElement('details');
-            details.className = 'tl-card tl-tool';
+            const group = this.getOrCreateTraceGroup(runKey, ev.ts, isLiveTurn, frag);
+            const toolName = ev.tool || 'tool';
+            const item = document.createElement('details');
+            item.className = `trace-item is-tool ${isErr ? 'is-err' : 'is-ok'}`;
             const summary = document.createElement('summary');
-            summary.className = 'tl-summary';
-            const left = document.createElement('span');
-            left.className = 'tl-tool-title';
-            left.textContent = `${ev.tool || 'tool'} result`;
-            const badge = document.createElement('span');
-            badge.className = isErr ? 'badge badge-err' : 'badge badge-ok';
-            badge.textContent = `${isErr ? t.toolErr : t.toolOk}${lenStr}`;
-            summary.append(left, badge);
+            summary.className = 'trace-item-summary';
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'trace-tool-name';
+            nameSpan.textContent = toolName;
+            const statusEl = document.createElement('span');
+            statusEl.className = isErr ? 'trace-tool-state is-err' : 'trace-tool-state is-ok';
+            statusEl.textContent = isErr ? `✕ ${t.toolErr}` : `✓${compactLen}`;
+            summary.append(nameSpan, statusEl);
             const body = document.createElement('div');
-            body.className = 'tl-tool-body';
+            body.className = 'trace-tool-body';
             const pre = document.createElement('pre');
             pre.className = 'md-pre tl-code';
             pre.textContent = ev.error || ev.preview || '(empty)';
             body.appendChild(pre);
-            details.append(summary, body);
-            frag.appendChild(details);
+            item.append(summary, body);
+            group.railEl.appendChild(item);
+
+            group.totalTools += 1;
+            if (isErr) group.errorTools += 1;
+            group.toolCounts.set(toolName, (group.toolCounts.get(toolName) || 0) + 1);
+            if (ev.ts > group.lastTs) group.lastTs = ev.ts;
+            this.updateTraceGroupSummary(group);
             appended = true;
           }
           break;
@@ -1656,14 +2044,11 @@ export class SessionsController {
 
         case 'status': {
           if (ev.phase === 'step_end' && ev.usage) {
-            const usageStr = fmtUsageLine(ev.usage);
-            if (usageStr) {
-              const row = document.createElement('div');
-              row.className = 'tl-usage-pill';
-              const stepLabel = typeof ev.step === 'number' ? `Step ${ev.step} · ` : '';
-              row.textContent = `${stepLabel}${usageStr}`;
-              frag.appendChild(row);
-              appended = true;
+            const group = this.activeTraceByRun.get(runKey);
+            if (group) {
+              mergeUsageInto(group.stepUsage, ev.usage);
+              if (ev.ts > group.lastTs) group.lastTs = ev.ts;
+              this.updateTraceGroupSummary(group);
             }
           }
           break;
@@ -1673,8 +2058,23 @@ export class SessionsController {
         case 'final': {
           const content = (ev.text || '').trim();
           if (!content) break;
+
+          if (ev.type === 'final') {
+            this.finalizeTurnTraces(runKey, ev.ts);
+          } else {
+            this.closeActiveTrace(runKey, true);
+          }
+
           const prevText = this.lastRenderedTextByRun.get(runKey) || '';
-          if (ev.type === 'final' && content === prevText) break;
+          if (ev.type === 'final' && content === prevText) {
+            const prevCard = this.lastAssistantByRun.get(runKey);
+            if (prevCard) {
+              prevCard.card.classList.remove('is-interim');
+              prevCard.card.classList.add('is-final');
+              if (prevCard.interimBadge) prevCard.interimBadge.hidden = true;
+            }
+            break;
+          }
           this.lastRenderedTextByRun.set(runKey, content);
 
           const replyId = `${runKey}:${ev.seq}`;
@@ -1691,18 +2091,34 @@ export class SessionsController {
           });
 
           const isPicked = this.pickedReplyIds.has(replyId);
+          const isFinal = ev.type === 'final';
           const card = document.createElement('article');
-          card.className = `chat-msg chat-msg-assistant${ev.type === 'final' ? ' is-final' : ''}${isPicked ? ' is-picked' : ''}`;
+          card.className = `chat-msg chat-msg-assistant${isFinal ? ' is-final' : ' is-interim'}${isPicked ? ' is-picked' : ''}`;
 
           const hdr = document.createElement('div');
-          hdr.className = 'tl-head';
+          hdr.className = 'assistant-meta';
+          const leftWrap = document.createElement('span');
+          leftWrap.className = 'assistant-meta-left';
+
+          const brandDot = document.createElement('span');
+          brandDot.className = 'assistant-dot';
+          brandDot.setAttribute('aria-hidden', 'true');
+
           const lbl = document.createElement('span');
-          lbl.className = 'tl-label';
-          lbl.textContent = `${ev.type === 'final' ? t.finalAnswerTitle : t.replyTitle}${modelName ? ` · ${modelName}` : ''}`;
+          lbl.className = 'assistant-model';
+          lbl.textContent = modelName || t.replyTitle;
+
+          const interimBadge = document.createElement('span');
+          interimBadge.className = 'assistant-interim-tag';
+          interimBadge.textContent = t.interimTag;
+          interimBadge.hidden = isFinal;
+
+          leftWrap.append(brandDot, lbl, interimBadge);
+
           const time = document.createElement('span');
           time.className = 'tl-time';
           time.textContent = fmtClock(ev.ts);
-          hdr.append(lbl, time);
+          hdr.append(leftWrap, time);
 
           const body = document.createElement('div');
           body.className = 'md-body';
@@ -1713,7 +2129,7 @@ export class SessionsController {
 
           const copyBtn = document.createElement('button');
           copyBtn.type = 'button';
-          copyBtn.className = 'btn btn-ghost btn-xs';
+          copyBtn.className = 'reply-action-btn';
           copyBtn.textContent = t.copyReply;
           copyBtn.addEventListener('click', () => {
             void copyTextSafe(content).then((ok) => {
@@ -1745,14 +2161,16 @@ export class SessionsController {
 
           footer.append(copyBtn, pickLabel);
           card.append(hdr, body, footer);
+          this.lastAssistantByRun.set(runKey, { card, interimBadge, text: content });
           frag.appendChild(card);
           appended = true;
           break;
         }
 
         case 'error': {
-          const card = document.createElement('div');
-          card.className = 'tl-card tl-error';
+          this.closeActiveTrace(runKey, true);
+          const notice = document.createElement('div');
+          notice.className = 'tl-notice is-err';
           const hdr = document.createElement('div');
           hdr.className = 'tl-head';
           const lbl = document.createElement('span');
@@ -1765,16 +2183,17 @@ export class SessionsController {
           const pre = document.createElement('pre');
           pre.className = 'md-pre tl-code';
           pre.textContent = ev.message || 'Unknown error';
-          card.append(hdr, pre);
-          frag.appendChild(card);
+          notice.append(hdr, pre);
+          frag.appendChild(notice);
           appended = true;
           break;
         }
 
         case 'terminated': {
+          this.finalizeTurnTraces(runKey, ev.ts);
           if (ev.status === 'completed') break;
-          const card = document.createElement('div');
-          card.className = ev.status === 'cancelled' ? 'tl-card tl-warn' : 'tl-card tl-error';
+          const notice = document.createElement('div');
+          notice.className = ev.status === 'cancelled' ? 'tl-notice is-warn' : 'tl-notice is-err';
           const label = t.statusLabels[(ev.status as SessionSummary['status']) || 'failed'] || ev.status || 'Ended';
           const parts = [label];
           if (ev.cancelReason) parts.push(ev.cancelReason);
@@ -1782,8 +2201,8 @@ export class SessionsController {
           if (typeof ev.lastEventAgeSec === 'number' && ev.terminationReason === 'idle_timeout') {
             parts.push(`last event ${ev.lastEventAgeSec}s ago`);
           }
-          card.textContent = parts.join(' · ');
-          frag.appendChild(card);
+          notice.textContent = parts.join(' · ');
+          frag.appendChild(notice);
           appended = true;
           break;
         }
@@ -1793,24 +2212,35 @@ export class SessionsController {
       }
     }
 
-    if (appended) {
+    if (frag.childNodes.length > 0) {
       stream.appendChild(frag);
-      if (this.autoScroll) {
-        stream.scrollTop = stream.scrollHeight;
-      }
+    }
+    if (appended && this.autoScroll) {
+      stream.scrollTop = stream.scrollHeight;
+      requestAnimationFrame(() => {
+        if (this.autoScroll) stream.scrollTop = stream.scrollHeight;
+      });
     }
   }
 
   private tickLiveCounters() {
     const quietEl = this.el('chat-quiet-bar');
+    const wasHidden = quietEl.hidden;
     if (this.viewMode === 'chat' && !this.isDraftMode && this.activeSession?.status === 'running') {
       const driftSec = Math.max(0, Math.floor((Date.now() - this.lastSnapshotTime) / 1000));
       const quietSec = this.activeSession.quietSec + driftSec;
+      const t = this.t();
       quietEl.hidden = false;
-      quietEl.textContent = this.t().quietBanner(quietSec);
+      quietEl.textContent = t.quietBanner(quietSec);
+      quietEl.title = t.quietBannerTip;
+      if (wasHidden && this.autoScroll) {
+        const stream = this.el('chat-stream');
+        stream.scrollTop = stream.scrollHeight;
+      }
     } else {
       quietEl.hidden = true;
       quietEl.textContent = '';
+      quietEl.title = '';
     }
   }
 
@@ -2593,8 +3023,8 @@ export class SessionsController {
         const sidPart = s.sessionId ? ` (${s.sessionId.slice(0, 12)})` : '';
         const label =
           this.getLang() === 'zh'
-            ? `DSH · ${picked.length} 条回复 · ${shortM}${sidPart}`
-            : `DSH · ${picked.length} repl${picked.length === 1 ? 'y' : 'ies'} · ${shortM}${sidPart}`;
+            ? `DSH · ${picked.length} 条引用 · ${shortM}${sidPart}`
+            : `DSH · ${picked.length} quote${picked.length === 1 ? '' : 's'} · ${shortM}${sidPart}`;
         await this.app.updateModelContext({
           content: [
             {

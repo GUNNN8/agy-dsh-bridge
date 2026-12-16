@@ -12,7 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -967,17 +967,25 @@ describe('v0.5.0 persistent sessions, archive/delete, context occupancy, and dua
       });
       const sid2 = r2.result.structuredContent.session_id;
 
-      // Create simulated ~/.dsh/sessions/--ws--/<sid> folders on disk
+      // Create simulated ~/.dsh/sessions/--ws--/<sid> folders and session_projcache JSON files on disk
       const wsBucket = path.join(env.dshHome, 'sessions', '--mock-ws--');
+      const projCacheDir = path.join(env.dshHome, 'storages', 'session_projcache', 'sessions');
       const disk1 = path.join(wsBucket, sid1);
       const disk2 = path.join(wsBucket, sid2);
       const untouchedDisk = path.join(wsBucket, 'session-untouched-other');
+      const cache1 = path.join(projCacheDir, `${sid1}.json`);
+      const cache2 = path.join(projCacheDir, `${sid2}.json`);
+      const untouchedCache = path.join(projCacheDir, 'session-untouched-other.json');
       mkdirSync(disk1, { recursive: true });
       mkdirSync(disk2, { recursive: true });
       mkdirSync(untouchedDisk, { recursive: true });
+      mkdirSync(projCacheDir, { recursive: true });
       writeFileSync(path.join(disk1, 'session.v4.jsonl.zstd'), 'stub1');
       writeFileSync(path.join(disk2, 'session.v4.jsonl.zstd'), 'stub2');
       writeFileSync(path.join(untouchedDisk, 'session.v4.jsonl.zstd'), 'keep');
+      writeFileSync(cache1, '{"sid":"1"}');
+      writeFileSync(cache2, '{"sid":"2"}');
+      writeFileSync(untouchedCache, '{"sid":"keep"}');
 
       // Archive sid1
       const archRes = await client.request('tools/call', {
@@ -997,24 +1005,41 @@ describe('v0.5.0 persistent sessions, archive/delete, context occupancy, and dua
         arguments: { sessionKey: sid1, archived: false },
       });
 
-      // Delete sid1 bridge-only (default deleteDiskSession: false) -> disk1 MUST remain!
+      // Delete sid1 bridge-only (default deleteDiskSession: false) -> disk1 & cache1 MUST remain!
       const del1 = await client.request('tools/call', {
         name: 'dsh_session_delete',
         arguments: { sessionKey: sid1, deleteDiskSession: false },
       });
       assert.equal(del1.result.isError, undefined);
       assert.equal(del1.result.structuredContent.deletedDiskSession, false);
+      assert.equal(del1.result.structuredContent.deletedProjCache, false);
       assert.ok(readFileSync(path.join(disk1, 'session.v4.jsonl.zstd'), 'utf8') === 'stub1');
+      assert.equal(readFileSync(cache1, 'utf8'), '{"sid":"1"}');
 
-      // Delete sid2 WITH deleteDiskSession: true -> disk2 removed, untouchedDisk still intact!
+      // Delete sid2 WITH deleteDiskSession: true -> disk2 & cache2 removed, untouchedDisk & untouchedCache intact!
       const del2 = await client.request('tools/call', {
         name: 'dsh_session_delete',
         arguments: { sessionKey: sid2, deleteDiskSession: true },
       });
       assert.equal(del2.result.isError, undefined);
       assert.equal(del2.result.structuredContent.deletedDiskSession, true);
+      assert.equal(del2.result.structuredContent.deletedProjCache, true);
       assert.throws(() => readFileSync(path.join(disk2, 'session.v4.jsonl.zstd')));
+      assert.equal(existsSync(cache2), false);
       assert.equal(readFileSync(path.join(untouchedDisk, 'session.v4.jsonl.zstd'), 'utf8'), 'keep');
+      assert.equal(readFileSync(untouchedCache, 'utf8'), '{"sid":"keep"}');
+
+      // Safety guard: symlinked projcache dir or symlinked file must NEVER be followed or deleted
+      const symTargetDir = path.join(tmp, 'outside-projcache');
+      mkdirSync(symTargetDir, { recursive: true });
+      const outsideFile = path.join(symTargetDir, 'session-sym-01.json');
+      writeFileSync(outsideFile, '{"keep":true}');
+      const symHome = path.join(tmp, 'sym-dsh-home');
+      mkdirSync(path.join(symHome, 'storages', 'session_projcache'), { recursive: true });
+      symlinkSync(symTargetDir, path.join(symHome, 'storages', 'session_projcache', 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+      const symRes = deleteDshDiskSession(symHome, 'session-sym-01');
+      assert.equal(symRes.deletedProjCache, false);
+      assert.equal(readFileSync(outsideFile, 'utf8'), '{"keep":true}');
 
       // Start a running session and confirm deleting it while running is refused
       const startRunning = await client.request('tools/call', {
