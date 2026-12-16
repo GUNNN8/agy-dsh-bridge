@@ -51,6 +51,12 @@ import {
 } from './lib/constants.mjs';
 import { resolveDshBin, resolveDshBinOptional } from './lib/dsh-bin.mjs';
 import {
+  MAX_RETAINED_RUNS,
+  PROGRESS_COALESCE_MS,
+  RunRegistry,
+  createProgressCoalescer,
+} from './lib/runs.mjs';
+import {
   DEFAULT_TIMEOUT,
   HARD_MAX_TIMEOUT,
   HIGH_EFFORT_MIN_IDLE_TIMEOUT,
@@ -183,7 +189,7 @@ function buildToolsList() {
         },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: 'DSH Bridge' },
+            { type: 'aux_pane', title: 'DSH Bridge', hideFloatingComposer: true },
             { type: 'global', title: 'DSH Bridge' },
           ],
         },
@@ -246,6 +252,80 @@ function buildToolsList() {
         },
       },
     },
+    {
+      name: 'dsh_runs_list',
+      description: 'List active and recently completed DSH runs tracked by this bridge process (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', minimum: 1, maximum: MAX_RETAINED_RUNS },
+        },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_run_events',
+      description: 'Fetch incremental timeline events for a tracked DSH run (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runKey: { type: 'string' },
+          cursor: { type: 'number', minimum: 0 },
+          limit: { type: 'number', minimum: 1, maximum: 500 },
+        },
+        required: ['runKey'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_session_continue',
+      description: 'Start a fire-and-forget follow-up run on an existing DSH session from the UI panel (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string' },
+          prompt: { type: 'string' },
+          runKey: { type: 'string' },
+          cwd: { type: 'string' },
+          permission_mode: { type: 'string', enum: ['read-only', 'workspace-write', 'auto'] },
+        },
+        required: ['session_id', 'prompt'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_run_cancel',
+      description: 'Cancel a running DSH task by runKey from the UI panel (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runKey: { type: 'string' },
+          reason: { type: 'string' },
+        },
+        required: ['runKey'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
   ];
 }
 
@@ -256,11 +336,13 @@ let clientSupportsRoots = false;
 let cachedRootDir = null;
 let nextServerReqId = 1;
 let shuttingDown = false;
-const activeRuns = new Map(); // requestId -> runState
+const activeRuns = new Map(); // runKey -> runState
+const requestToRunKey = new Map(); // MCP requestId -> runKey (only for agent-initiated dsh_run)
 const activeSessions = new Map(); // sessionId -> runSummary
 const activeFingerprints = new Map(); // sha256(task.trim() + '\0' + cwd) -> runSummary
 const liveChildPids = new Set(); // pids currently alive owned by this process
 const pendingClientRequests = new Map(); // id -> { resolve, timer }
+const runRegistry = new RunRegistry();
 let pidfileQueue = Promise.resolve();
 
 process.stdin.setEncoding('utf8');
@@ -290,6 +372,7 @@ function shutdown() {
     safeUnlink(run.patchFile);
   }
   activeRuns.clear();
+  requestToRunKey.clear();
   activeSessions.clear();
   activeFingerprints.clear();
   liveChildPids.clear();
@@ -434,20 +517,28 @@ function handleResourcesRead(params) {
   };
 }
 
+function cancelRunState(run, reason = 'cancelled by client') {
+  if (!run) return false;
+  run.cancelled = true;
+  run.cancelReason = typeof reason === 'string' && reason.trim() ? reason.trim() : 'cancelled by client';
+  if (!run.terminationTrigger) run.terminationTrigger = 'cancelled';
+  if (typeof run.clearWatchdogs === 'function') run.clearWatchdogs();
+  log(`cancelling run=${run.runKey || '?'} (${run.cancelReason})`);
+  if (run.child && !run.child.killed) killTree(run.child);
+  return true;
+}
+
 function handleCancelled(params) {
   const reqId = params.requestId;
   if (reqId === undefined || reqId === null) return;
-  const run =
-    activeRuns.get(reqId) ??
-    activeRuns.get(String(reqId)) ??
-    (typeof reqId === 'string' && /^\d+$/.test(reqId) ? activeRuns.get(Number(reqId)) : undefined);
+  const runKey =
+    requestToRunKey.get(reqId) ??
+    requestToRunKey.get(String(reqId)) ??
+    (typeof reqId === 'string' && /^\d+$/.test(reqId) ? requestToRunKey.get(Number(reqId)) : undefined);
+  if (!runKey) return;
+  const run = activeRuns.get(runKey);
   if (!run) return;
-  run.cancelled = true;
-  run.cancelReason = typeof params.reason === 'string' && params.reason.trim() ? params.reason.trim() : 'cancelled by client';
-  if (!run.terminationTrigger) run.terminationTrigger = 'cancelled';
-  if (typeof run.clearWatchdogs === 'function') run.clearWatchdogs();
-  log(`cancelling request id=${String(reqId)} (${run.cancelReason})`);
-  if (run.child && !run.child.killed) killTree(run.child);
+  cancelRunState(run, params.reason);
 }
 
 // ---------- tool handlers ----------
@@ -466,6 +557,14 @@ async function handleCall(params, requestId) {
       return handleSettingsSave(args);
     case 'dsh_settings_reset':
       return handleSettingsReset();
+    case 'dsh_runs_list':
+      return handleRunsList(args);
+    case 'dsh_run_events':
+      return handleRunEvents(args);
+    case 'dsh_session_continue':
+      return handleSessionContinue(args);
+    case 'dsh_run_cancel':
+      return handleRunCancel(args);
     default:
       return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
   }
@@ -594,12 +693,21 @@ function deriveTerminationReason(run, ok) {
   return 'error';
 }
 
-async function handleRun(args, requestId, progressToken) {
+async function launchDshExecution({
+  args,
+  source = 'agent',
+  parentRunKey = null,
+  requestId = null,
+  progressToken = null,
+}) {
   const settings = resolveEffectiveSettings(DSH_HOME);
   const effectiveMaxTimeout = settings.effective.effectiveMaxTimeout;
   const problems = validateRunArgs(args, effectiveMaxTimeout);
   if (problems.length) {
-    return { content: [{ type: 'text', text: `Invalid arguments:\n- ${problems.join('\n- ')}` }], isError: true };
+    return {
+      ok: false,
+      response: { content: [{ type: 'text', text: `Invalid arguments:\n- ${problems.join('\n- ')}` }], isError: true },
+    };
   }
 
   const ctx = {
@@ -615,7 +723,7 @@ async function handleRun(args, requestId, progressToken) {
   try {
     resolved = await resolveSelection(args, catalog, ctx);
   } catch (err) {
-    return { content: [{ type: 'text', text: err.message }], isError: true };
+    return { ok: false, response: { content: [{ type: 'text', text: err.message }], isError: true } };
   }
   catalog = resolved.catalog;
 
@@ -647,18 +755,29 @@ async function handleRun(args, requestId, progressToken) {
 
   if (options.permissionMode === 'auto' && !catalog.autoReviewEntry) {
     return {
-      content: [{ type: 'text', text: 'permission_mode="auto" requires @deepseek-ai/dsh-experimental-auto-review, which could not be resolved from the DSH installation.' }],
-      isError: true,
+      ok: false,
+      response: {
+        content: [
+          {
+            type: 'text',
+            text: 'permission_mode="auto" requires @deepseek-ai/dsh-experimental-auto-review, which could not be resolved from the DSH installation.',
+          },
+        ],
+        isError: true,
+      },
     };
   }
 
-  // 1. Global concurrency cap (reject immediately without queueing)
+  // Collect redaction secrets upfront so streaming thinking/tool events & progress are redacted in real time.
+  const secrets = await collectCatalogSecrets(catalog, DSH_HOME);
+
+  // 1. Global concurrency cap (reject immediately without queueing; shared across agent & panel runs)
   if (activeRuns.size >= settings.effective.maxConcurrent) {
     const now = Date.now();
     const runningLines = [...activeRuns.values()].map((r, idx) => {
       const elapsedSec = Math.max(0, Math.floor((now - r.startedAt) / 1000));
       const sid = r.sessionId || '(starting)';
-      return `${idx + 1}. cwd=${r.cwd} · session_id=${sid} · elapsed=${elapsedSec}s · model=${r.provider}/${r.model}`;
+      return `${idx + 1}. [${r.source}] cwd=${r.cwd} · session_id=${sid} · elapsed=${elapsedSec}s · model=${r.provider}/${r.model}`;
     });
     const text = [
       `Concurrency limit reached (${activeRuns.size}/${settings.effective.maxConcurrent} dsh_run tasks running). Request rejected without queueing.`,
@@ -666,7 +785,7 @@ async function handleRun(args, requestId, progressToken) {
       ...runningLines,
       'Wait for one of the running background tasks to finish (its completion notification will arrive automatically) before retrying.',
     ].join('\n');
-    return { content: [{ type: 'text', text }], isError: true };
+    return { ok: false, response: { content: [{ type: 'text', text }], isError: true } };
   }
 
   // 2. Per-session lock
@@ -677,7 +796,7 @@ async function handleRun(args, requestId, progressToken) {
       `Session "${options.sessionId}" already has an active dsh_run in progress ` +
       `(cwd=${existing.cwd}, model=${existing.provider}/${existing.model}, elapsed=${elapsedSec}s). ` +
       'Concurrent execution on the same session_id is blocked; wait for its completion notification before continuing.';
-    return { content: [{ type: 'text', text }], isError: true };
+    return { ok: false, response: { content: [{ type: 'text', text }], isError: true } };
   }
 
   // 3. Duplicate submission guard (only for new sessions without session_id)
@@ -690,13 +809,32 @@ async function handleRun(args, requestId, progressToken) {
       `Duplicate dsh_run rejected: an identical (task, cwd) task is already running in the background ` +
       `(cwd=${existing.cwd}, ${sidPart}, model=${existing.provider}/${existing.model}, elapsed=${elapsedSec}s). ` +
       'Do not re-submit; wait for the native background completion notification (or inspect progress with manage_task).';
-    return { content: [{ type: 'text', text }], isError: true };
+    return { ok: false, response: { content: [{ type: 'text', text }], isError: true } };
   }
 
-  // Reserve locks synchronously before any async patch write / spawn
+  // Reserve locks and register in RunRegistry synchronously before any async patch write / spawn
   const startedAt = Date.now();
-  const runKey = requestId !== undefined && requestId !== null ? requestId : Symbol('run');
+  const runKey = `run_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const runRecord = runRegistry.createRun({
+    runKey,
+    source,
+    parentRunKey,
+    cwd: options.cwd,
+    provider: options.provider,
+    model: options.model,
+    reasoningEffort: options.reasoningEffort ?? null,
+    permissionMode: options.permissionMode,
+    sessionId: options.sessionId || null,
+    task: options.task,
+    timeout,
+    watchdog,
+    startedAt,
+    secrets,
+  });
+
   const runSummary = {
+    runKey,
+    source,
     requestId,
     cwd: options.cwd,
     sessionId: options.sessionId || null,
@@ -732,7 +870,12 @@ async function handleRun(args, requestId, progressToken) {
     watchdog,
   };
 
+  runRecord.cancelFn = (reason) => cancelRunState(runState, reason);
   activeRuns.set(runKey, runState);
+  // Only agent-initiated dsh_run binds to MCP requestId cancellation; panel runs stay decoupled from pane lifecycle.
+  if (source === 'agent' && requestId !== undefined && requestId !== null) {
+    requestToRunKey.set(requestId, runKey);
+  }
   if (options.sessionId) {
     activeSessions.set(options.sessionId, runSummary);
     runState.registeredSessionIds.add(options.sessionId);
@@ -741,94 +884,251 @@ async function handleRun(args, requestId, progressToken) {
     activeFingerprints.set(fingerprint, runSummary);
   }
 
-  let patchFile = null;
-  let run = null;
-  try {
+  const done = (async () => {
+    let patchFile = null;
+    let run = null;
     try {
-      patchFile = await writeTempPatch(catalog, options, DSH_HOME);
-      runState.patchFile = patchFile;
-    } catch (err) {
-      return { content: [{ type: 'text', text: `agy-dsh-bridge could not build runtime patch: ${err?.message ?? err}` }], isError: true };
-    }
-
-    if (runState.cancelled) {
-      run = {
-        session: undefined,
-        final: undefined,
-        errorEvent: undefined,
-        toolCalls: [],
-        totalToolCalls: 0,
-        unparsed: '',
-        stderr: '',
-        code: null,
-        signal: null,
-        timedOut: false,
-        idleTimedOut: false,
-        startupTimedOut: false,
-        cancelled: true,
-        cancelReason: runState.cancelReason,
-        terminationTrigger: 'cancelled',
-        lastEventAgeSec: null,
-        spawnError: null,
-        timeout,
-        watchdog,
-      };
-    } else {
       try {
-        run = await runDsh(options, runState, runSummary, patchFile, progressToken);
+        patchFile = await writeTempPatch(catalog, options, DSH_HOME);
+        runState.patchFile = patchFile;
       } catch (err) {
-        return { content: [{ type: 'text', text: `agy-dsh-bridge could not start DSH: ${err?.message ?? err}` }], isError: true };
+        const msg = `agy-dsh-bridge could not build runtime patch: ${err?.message ?? err}`;
+        runRegistry.finishRun(runKey, {
+          terminationReason: 'error',
+          errorMessage: sanitizeError(msg, secrets),
+        });
+        return { content: [{ type: 'text', text: msg }], isError: true };
       }
-    }
-  } finally {
-    activeRuns.delete(runKey);
-    for (const sid of runState.registeredSessionIds) {
-      if (activeSessions.get(sid) === runSummary) activeSessions.delete(sid);
-    }
-    if (fingerprint && activeFingerprints.get(fingerprint) === runSummary) {
-      activeFingerprints.delete(fingerprint);
-    }
-    safeUnlink(patchFile);
-    runState.patchFile = null;
-  }
 
-  const secrets = await collectCatalogSecrets(catalog, DSH_HOME);
-  const rawAnswer = (run.final?.text ?? '').trim();
-  const sanitizedAnswer = rawAnswer ? sanitizeError(rawAnswer, secrets) : '';
-  const ok =
-    !run.cancelled &&
-    !run.timedOut &&
-    !run.idleTimedOut &&
-    !run.startupTimedOut &&
-    run.code === 0 &&
-    run.final?.reason?.kind === 'completed' &&
-    sanitizedAnswer !== '';
-  const terminationReason = deriveTerminationReason(run, ok);
-  const sessionId = run.session?.sessionId ?? run.final?.sessionId ?? options.sessionId ?? null;
-  const text = formatResult(run, options, secrets, terminationReason);
-  const structuredContent = {
-    session_id: sessionId,
-    provider: options.provider,
-    model: options.model,
-    reasoning_effort: options.reasoningEffort ?? null,
-    permission_mode: options.permissionMode,
-    cwd: options.cwd,
-    exit_code: run.code ?? null,
-    reason: run.final?.reason?.kind ?? null,
-    termination_reason: terminationReason,
-    last_event_age_s: run.lastEventAgeSec ?? null,
-    tool_calls: run.totalToolCalls,
-    tools: run.toolCalls.map((t) => t.tool),
-    answer: sanitizedAnswer || null,
-    cancelled: run.cancelled,
-    timed_out: run.timedOut,
-    error: run.errorEvent?.message
+      if (runState.cancelled) {
+        run = {
+          session: undefined,
+          final: undefined,
+          errorEvent: undefined,
+          toolCalls: [],
+          totalToolCalls: 0,
+          unparsed: '',
+          stderr: '',
+          code: null,
+          signal: null,
+          timedOut: false,
+          idleTimedOut: false,
+          startupTimedOut: false,
+          cancelled: true,
+          cancelReason: runState.cancelReason,
+          terminationTrigger: 'cancelled',
+          lastEventAgeSec: null,
+          spawnError: null,
+          timeout,
+          watchdog,
+        };
+      } else {
+        try {
+          run = await runDsh(options, runState, runSummary, patchFile, progressToken, secrets, runRecord);
+        } catch (err) {
+          const msg = `agy-dsh-bridge could not start DSH: ${err?.message ?? err}`;
+          runRegistry.finishRun(runKey, {
+            terminationReason: 'error',
+            errorMessage: sanitizeError(msg, secrets),
+          });
+          return { content: [{ type: 'text', text: msg }], isError: true };
+        }
+      }
+    } finally {
+      activeRuns.delete(runKey);
+      if (source === 'agent' && requestId !== undefined && requestId !== null && requestToRunKey.get(requestId) === runKey) {
+        requestToRunKey.delete(requestId);
+      }
+      for (const sid of runState.registeredSessionIds) {
+        if (activeSessions.get(sid) === runSummary) activeSessions.delete(sid);
+      }
+      if (fingerprint && activeFingerprints.get(fingerprint) === runSummary) {
+        activeFingerprints.delete(fingerprint);
+      }
+      safeUnlink(patchFile);
+      runState.patchFile = null;
+    }
+
+    const rawAnswer = (run.final?.text ?? '').trim();
+    const sanitizedAnswer = rawAnswer ? sanitizeError(rawAnswer, secrets) : '';
+    const ok =
+      !run.cancelled &&
+      !run.timedOut &&
+      !run.idleTimedOut &&
+      !run.startupTimedOut &&
+      run.code === 0 &&
+      run.final?.reason?.kind === 'completed' &&
+      sanitizedAnswer !== '';
+    const terminationReason = deriveTerminationReason(run, ok);
+    const sessionId = run.session?.sessionId ?? run.final?.sessionId ?? options.sessionId ?? null;
+    const errorMsg = run.errorEvent?.message
       ? sanitizeError(run.errorEvent.message, secrets)
       : run.spawnError?.message
         ? sanitizeError(run.spawnError.message, secrets)
-        : null,
+        : null;
+
+    runRegistry.finishRun(runKey, {
+      terminationReason,
+      exitCode: run.code ?? null,
+      signal: run.signal ?? null,
+      cancelReason: run.cancelReason ?? null,
+      errorMessage: errorMsg,
+      answerText: sanitizedAnswer,
+      lastEventAgeSec: run.lastEventAgeSec ?? null,
+      sessionId,
+    });
+
+    const text = formatResult(run, options, secrets, terminationReason);
+    const structuredContent = {
+      run_key: runKey,
+      session_id: sessionId,
+      provider: options.provider,
+      model: options.model,
+      reasoning_effort: options.reasoningEffort ?? null,
+      permission_mode: options.permissionMode,
+      cwd: options.cwd,
+      exit_code: run.code ?? null,
+      reason: run.final?.reason?.kind ?? null,
+      termination_reason: terminationReason,
+      last_event_age_s: run.lastEventAgeSec ?? null,
+      tool_calls: run.totalToolCalls,
+      tools: run.toolCalls.map((t) => t.tool),
+      answer: sanitizedAnswer || null,
+      cancelled: run.cancelled,
+      timed_out: run.timedOut,
+      error: errorMsg,
+    };
+    return { content: [{ type: 'text', text }], structuredContent, isError: ok ? undefined : true };
+  })();
+
+  return { ok: true, runKey, runRecord, done };
+}
+
+async function handleRun(args, requestId, progressToken) {
+  const launched = await launchDshExecution({
+    args,
+    source: 'agent',
+    requestId,
+    progressToken,
+  });
+  if (!launched.ok) return launched.response;
+  return launched.done;
+}
+
+async function handleRunsList(args) {
+  const settings = resolveEffectiveSettings(DSH_HOME);
+  const runs = runRegistry.listSummaries(args?.limit ?? MAX_RETAINED_RUNS);
+  const structuredContent = {
+    runs,
+    activeCount: activeRuns.size,
+    maxConcurrent: settings.effective.maxConcurrent,
+    maxRetainedRuns: MAX_RETAINED_RUNS,
+    serverPid: process.pid,
   };
-  return { content: [{ type: 'text', text }], structuredContent, isError: ok ? undefined : true };
+  return {
+    content: [{ type: 'text', text: `Tracked ${runs.length} DSH runs (${activeRuns.size} active, pid=${process.pid}).` }],
+    structuredContent,
+  };
+}
+
+async function handleRunEvents(args) {
+  const runKey = typeof args?.runKey === 'string' ? args.runKey.trim() : '';
+  if (!runKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: runKey must be a non-empty string' }], isError: true };
+  }
+  const result = runRegistry.getEvents(runKey, args?.cursor ?? 0, args?.limit ?? 200);
+  if (!result) {
+    return { content: [{ type: 'text', text: `Run not found: ${runKey}` }], isError: true };
+  }
+  return {
+    content: [{ type: 'text', text: `Loaded ${result.events.length} events for ${runKey} (cursor=${result.nextCursor}).` }],
+    structuredContent: result,
+  };
+}
+
+async function handleSessionContinue(args) {
+  const sessionId = typeof args?.session_id === 'string' ? args.session_id.trim() : '';
+  const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
+  if (!sessionId) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: session_id must be a non-empty string' }], isError: true };
+  }
+  if (!prompt) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: prompt must be a non-empty string' }], isError: true };
+  }
+  const requestedPerm = args?.permission_mode ? String(args.permission_mode).trim() : 'read-only';
+  if (requestedPerm === 'danger-full-access' || !['read-only', 'workspace-write', 'auto'].includes(requestedPerm)) {
+    return {
+      content: [{ type: 'text', text: 'Panel follow-ups only allow permission_mode read-only, workspace-write, or auto.' }],
+      isError: true,
+    };
+  }
+
+  const refRunKey = typeof args?.runKey === 'string' ? args.runKey.trim() : '';
+  const prev =
+    (refRunKey ? runRegistry.get(refRunKey) : null) ||
+    runRegistry.findLatestBySessionId(sessionId);
+
+  const cwd = prev?.cwd || (typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : null);
+  if (!cwd) {
+    return {
+      content: [{ type: 'text', text: `No tracked run context found for session "${sessionId}" and no cwd provided.` }],
+      isError: true,
+    };
+  }
+
+  const followUpArgs = {
+    task: prompt,
+    cwd,
+    session_id: sessionId,
+    permission_mode: requestedPerm,
+    ...(prev?.provider && prev?.model ? { model: `${prev.provider}/${prev.model}` } : {}),
+    ...(prev?.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
+  };
+
+  // Fire-and-forget: launch decoupled from the panel's MCP requestId so pane close/reload never kills DSH.
+  const launched = await launchDshExecution({
+    args: followUpArgs,
+    source: 'panel',
+    parentRunKey: prev?.runKey || null,
+    requestId: null,
+    progressToken: null,
+  });
+  if (!launched.ok) return launched.response;
+
+  launched.done.catch((err) => {
+    log(`panel follow-up ${launched.runKey} failed unexpectedly: ${err?.message ?? err}`);
+  });
+
+  const summary = runRegistry.serializeSummary(launched.runRecord);
+  return {
+    content: [{ type: 'text', text: `Started panel follow-up ${launched.runKey} on session ${sessionId}.` }],
+    structuredContent: {
+      runKey: launched.runKey,
+      sessionId,
+      run: summary,
+      serverPid: process.pid,
+    },
+  };
+}
+
+async function handleRunCancel(args) {
+  const runKey = typeof args?.runKey === 'string' ? args.runKey.trim() : '';
+  if (!runKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: runKey must be a non-empty string' }], isError: true };
+  }
+  const reason = typeof args?.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'cancelled from panel';
+  const res = runRegistry.cancel(runKey, reason);
+  if (!res.ok) {
+    return {
+      content: [{ type: 'text', text: res.error || `Failed to cancel run ${runKey}` }],
+      structuredContent: { cancelled: false, runKey, ...(res.run ? { run: res.run } : {}), serverPid: process.pid },
+      isError: true,
+    };
+  }
+  return {
+    content: [{ type: 'text', text: `Cancellation requested for ${runKey}.` }],
+    structuredContent: { cancelled: true, runKey, run: res.run, serverPid: process.pid },
+  };
 }
 
 async function buildSettingsSnapshot(refresh = false) {
@@ -850,6 +1150,8 @@ async function buildSettingsSnapshot(refresh = false) {
   const mcpStatus = inspectMcpTimeoutAlignment(settings.effective.defaultTimeout);
   return {
     serverVersion: SERVER_VERSION,
+    serverPid: process.pid,
+    activeRunCount: activeRuns.size,
     dshBinFound: Boolean(dshBinPath),
     dshBinPath,
     bridgeProfileReady,
@@ -1217,7 +1519,7 @@ async function cleanupOrphanChildren(dshHome, logger = log) {
   }
 }
 
-function runDsh(options, runState, runSummary, patchFile, progressToken) {
+function runDsh(options, runState, runSummary, patchFile, progressToken, secrets = [], runRecord = null) {
   const { task, cwd, sessionId, permissionMode, timeout, watchdog, freeSearch, office, mcpCount, autoReview } = options;
   return new Promise((resolve) => {
     const bin = resolveDshBin();
@@ -1293,12 +1595,18 @@ function runDsh(options, runState, runSummary, patchFile, progressToken) {
       notifyProgress(progressToken, ++progressCount, `[DSH ${secs}s | turn ${turn} | tools ${tools}] ${detail}`);
     };
 
+    const progressCoalescer =
+      progressToken !== undefined && progressToken !== null
+        ? createProgressCoalescer({ emitRaw: emitProgress, intervalMs: PROGRESS_COALESCE_MS })
+        : null;
+
     let totalTimer = null;
     let startupTimer = null;
     let idleTimer = null;
     let heartbeat = null;
 
     const clearWatchdogs = () => {
+      if (progressCoalescer) progressCoalescer.stop(false);
       if (totalTimer) {
         clearTimeout(totalTimer);
         totalTimer = null;
@@ -1366,7 +1674,9 @@ function runDsh(options, runState, runSummary, patchFile, progressToken) {
     const processLine = (raw) => {
       const line = raw.trim();
       if (!line) return;
-      runState.lastStdoutEventAt = Date.now();
+      const now = Date.now();
+      runState.lastStdoutEventAt = now;
+      if (runRecord) runRecord.lastStdoutEventAt = now;
       resetIdleTimer();
       let event;
       try {
@@ -1398,18 +1708,15 @@ function runDsh(options, runState, runSummary, patchFile, progressToken) {
               runState.registeredSessionIds.add(event.sessionId);
             }
           }
-          emitProgress('session started');
           break;
         case 'status':
           if (typeof event.turn === 'number') runState.lastTurn = event.turn;
-          if (event.phase === 'turn_start') emitProgress(`turn ${event.turn} started`);
           break;
         case 'tool_call':
           runState.totalToolCalls += 1;
           if (runState.toolCalls.length < MAX_TOOL_CALL_SUMMARIES) {
             runState.toolCalls.push({ callId: event.callId, tool: event.tool });
           }
-          emitProgress(`tool: ${event.tool}`);
           break;
         case 'error':
           runState.errorEvent = event;
@@ -1419,6 +1726,13 @@ function runDsh(options, runState, runSummary, patchFile, progressToken) {
           break;
         default:
           break;
+      }
+
+      if (runRecord) {
+        const mapped = runRegistry.recordDshEvent(runRecord.runKey, event, secrets, now);
+        if (mapped?.progressDetail && progressCoalescer) {
+          progressCoalescer.push(mapped.progressDetail, mapped.immediateProgress === true);
+        }
       }
     };
 

@@ -27,6 +27,90 @@
 
       <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
 
+      <nav class="view-tabs" role="tablist" aria-label="DSH Bridge views">
+        <button
+          id="tab-runs"
+          type="button"
+          class="view-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-runs"
+        >
+          <span id="tab-runs-label">Runs</span>
+          <span id="tab-runs-badge" class="tab-badge" hidden></span>
+        </button>
+        <button
+          id="tab-settings"
+          type="button"
+          class="view-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-settings"
+        >
+          <span id="tab-settings-label">Settings</span>
+        </button>
+      </nav>
+
+      <div id="panel-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
+        <section class="card" aria-labelledby="runs-heading">
+          <div class="runs-header">
+            <div class="runs-header-left">
+              <h2 id="runs-heading">Tracked Runs</h2>
+              <span id="runs-meta" class="hint"></span>
+            </div>
+            <button id="runs-refresh-btn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+
+          <div id="runs-empty" class="runs-empty">
+            <p id="runs-empty-title" class="runs-empty-title">No DSH runs recorded in this bridge session yet.</p>
+            <p id="runs-empty-hint" class="hint">Ask Antigravity to run a task with dsh_run, and its live steps will appear here.</p>
+            <button id="runs-go-settings" type="button" class="btn btn-secondary btn-sm">Open Settings</button>
+          </div>
+
+          <div id="runs-list" class="runs-list" hidden></div>
+        </section>
+
+        <section id="run-detail-card" class="card run-detail-card" hidden>
+          <div class="run-detail-header">
+            <div class="run-detail-title-row">
+              <span id="run-detail-status" class="badge"></span>
+              <h2 id="run-detail-title" class="run-detail-title"></h2>
+            </div>
+            <p id="run-detail-meta" class="run-detail-meta"></p>
+            <div class="run-detail-actions">
+              <button id="run-stop-btn" type="button" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button id="run-copy-sid-btn" type="button" class="btn btn-secondary btn-sm" hidden>Copy session_id</button>
+              <button id="run-send-chat-btn" type="button" class="btn btn-primary btn-sm" hidden>Send to Chat</button>
+              <label class="autoscroll-toggle">
+                <input id="run-autoscroll" type="checkbox" checked />
+                <span id="lbl-run-autoscroll">Auto-scroll</span>
+              </label>
+            </div>
+          </div>
+
+          <p id="run-dropped-notice" class="alert alert-info" hidden></p>
+
+          <div id="run-timeline" class="run-timeline" role="log" aria-live="off"></div>
+
+          <div id="run-quiet-bar" class="run-quiet-bar" hidden></div>
+
+          <form id="followup-form" class="followup-form" novalidate>
+            <textarea
+              id="followup-input"
+              class="followup-input"
+              rows="2"
+              placeholder="Ask a follow-up on this DSH session (0 AGY tokens, Ctrl+Enter to send)..."
+              disabled
+            ></textarea>
+            <div class="followup-footer">
+              <span id="followup-note" class="hint followup-note"></span>
+              <button id="followup-send-btn" type="submit" class="btn btn-primary btn-sm" disabled>Send Follow-up</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
       <section class="card" aria-labelledby="health-heading">
         <h2 id="health-heading">Environment Status</h2>
         <dl id="health-grid" class="health-grid"></dl>
@@ -196,6 +280,7 @@
           <button id="reset-btn" type="button" class="btn btn-secondary">Reset to Defaults</button>
         </div>
       </form>
+      </div>
     </main>
 
     <footer class="footer">

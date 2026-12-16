@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) | **English**
 
-A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, and an interactive **DSH Bridge** settings panel in Antigravity's sidebar.
+A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, a **live sidebar run monitor with zero-AGY-token follow-up chat**, and an interactive settings panel.
 
 ---
 
@@ -12,16 +12,17 @@ A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that con
 - **Minimal, context-isolated tool surface for the AI model (2 tools only)**:
   - `dsh_list_models`: Lists available chat models across all providers configured in your DSH source profile (live `GET /models` with 60s cache + static fallback for OpenAI-compatible endpoints) plus built-in `deepseek-official`, along with the current DSH default model.
   - `dsh_run`: Sends a task via `stdin` (no Windows 32 KB command-line limit) to headless DSH and returns the final answer + `session_id` for continuation. Prompt instructions ensure Antigravity invokes DSH only when you explicitly ask for it.
-- **Native Async Background Mode in Antigravity (v0.4.0)**:
+- **Native Async Background Mode & Rich Progress Stream (v0.4.0 / v0.5.0)**:
   - Through the plugin's `mcp_config.json` (`timeoutSeconds: -1` and `tools.dsh_run.background: "always"`), every `dsh_run` call in Antigravity **immediately returns a background task ID**, letting the main agent keep working on other tasks without blocking; once DSH finishes, Antigravity automatically pushes the result and wakes the main agent.
-  - The bridge continuously reports turns, tool calls, elapsed time, and time since the last event via `notifications/progress`, streaming directly into Antigravity's native background task log. Inspect live progress or cancel mid-run via `manage_task` (cancellation dispatches `notifications/cancelled` within milliseconds to terminate the full DSH child process tree).
+  - The bridge captures the full `dsh --json` stream (`thinking`, `text`, `tool_call` with parsed inputs, `tool_result`, and `step_end` token `usage`), redacts secrets, timestamps every event, and coalesces updates into `notifications/progress` (rate-limited to at most once every 2s, plus 15s heartbeats) straight into Antigravity's native background task log. Inspect live progress or cancel mid-run via `manage_task` (cancellation dispatches `notifications/cancelled` within milliseconds to terminate the full DSH child process tree).
   - **Seamless backward compatibility**: Standard MCP clients that do not support `tools.<name>.background` automatically call `dsh_run` synchronously as usual.
 - **Built-in Long-Run Guardrails (Timeouts, Watchdogs, Concurrency & Dedup)**:
   - Configurable execution timeout (default `1800`s, standard range `10`–`3600`s, advanced ceiling `7200`s), startup watchdog (`180`s), and idle watchdog (default `1200`s, auto-raised to at least `1800`s for `xhigh`/`max` reasoning effort), plus global concurrency capping, in-process per-session locking, and duplicate submission protection.
-- **Visual Antigravity Sidebar Plugin (MCP App)**:
-  - Registers as an Antigravity plugin (`agy-dsh-bridge`) with a **DSH Bridge** entrypoint in the **left sidebar** and the **side pane `+` menu**.
-  - Lets you inspect DSH environment health and host background/timeout status, pick a primary provider, adjust default timeout (`10`–`3600`s) & permission mode, toggle Office/free-search mounting, and select MCP servers to sync from your DSH `web` profile with checkboxes—without editing JSON files by hand.
-  - UI-only tools use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean (`dsh_list_models` and `dsh_run` only).
+- **Live Sidebar Run Stream, Follow-Up Chat & Settings Panel (MCP App, v0.5.0)**:
+  - Registers as an Antigravity plugin (`agy-dsh-bridge`) with a **DSH Bridge** entrypoint in the **left sidebar** and the **side pane `+` menu** (with `hideFloatingComposer: true` in the side pane so the bottom follow-up bar stays unobstructed).
+  - **Live Run Monitor & Zero-AGY-Token Follow-Up ("Runs" view)**: An in-process event bus retains the last `10` runs (each with a bounded ring buffer of `2000` events / `2 MB`) from both the main agent and panel follow-ups. Open any run to inspect a step-level timeline—collapsible `thinking`, tool cards with input/result previews, safely rendered Markdown, per-step token `usage`, and silence indicators—cancel active runs, copy `session_id`, send follow-up prompts directly to the same DSH session (fire-and-forget decoupled from panel reloads, **0 AGY tokens consumed**), or click **Send to Chat** to attach a summary + `session_id` context pill to the main conversation without auto-waking the main model (falls back to copying in the `global` sidebar view).
+  - **Visual Settings ("Settings" view)**: Inspect DSH environment health and host background/timeout status, pick a primary provider, adjust default timeout (`10`–`3600`s) & permission mode, toggle Office/free-search mounting, and select MCP servers to sync from your DSH `web` profile with checkboxes—without editing JSON files by hand.
+  - All UI-only tools (`dsh_settings_*`, `dsh_runs_list`, `dsh_run_events`, `dsh_session_continue`, `dsh_run_cancel`) use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean (`dsh_list_models` and `dsh_run` only).
 - **Multi-provider & `deepseek-official` friendly**:
   - Works out of the box if you only use `deepseek-official`, or with any custom providers declared under `llm-pi-ai` in your DSH `web` profile.
   - Supports both `provider/model` (e.g., `deepseek-official/deepseek-flash`, `openrouter/anthropic/claude-sonnet-4`) and bare `model` names.
@@ -84,9 +85,19 @@ By default, the Antigravity plugin configures `timeoutSeconds: -1` and `tools.ds
 - **Live progress & mid-run cancellation**: The bridge continuously streams turn counts, tool calls, elapsed time, and time since the last event via `notifications/progress` straight into Antigravity's native background task log. You or the main agent can inspect live progress or cancel the task via `manage_task`; cancellation fires `notifications/cancelled` within milliseconds and terminates the entire DSH child process tree.
 - **Standard MCP client compatibility**: Clients that do not support `tools.<name>.background` automatically fall back to calling `dsh_run` synchronously.
 
-### Sidebar Settings Panel
+### Sidebar Run Monitor, Follow-Up Chat & Settings Panel
 
-Open **DSH Bridge** from Antigravity's **left sidebar** or the **side pane `+` menu**. You can configure and inspect:
+Open **DSH Bridge** from Antigravity's **left sidebar** or the **side pane `+` menu**, and switch between **Runs** and **Settings** at the top:
+
+#### 1. Live Run Monitor & Follow-Up Chat (v0.5.0)
+- **Unified run list**: Lists the last `10` runs in the bridge process (both main-agent `dsh_run` calls and panel-initiated follow-ups) with status, origin, model, turn count, tool calls, elapsed duration, and bridge `PID`. Polls incrementally every `1`s while visible and slows to `5`s when hidden.
+- **Step-level timeline**: Click any run to inspect its redacted event stream—collapsible `thinking` blocks, tool cards with input/result previews, safely rendered Markdown responses, and per-step token `usage`. Because `dsh --json` emits at step commit points (not token-by-token streaming), quiet deep-reasoning periods explicitly display *"Thinking · quiet for Ns"*.
+- **Zero-AGY-token follow-up & cancellation**:
+  - Click **Stop** on any active run to terminate its full DSH child process tree.
+  - Once a run has a `session_id`, type a follow-up right in the bottom composer: `dsh_session_continue` launches DSH **fire-and-forget** decoupled from the panel's RPC request (closing or reloading the pane never kills DSH), inheriting the original `cwd`, model, and reasoning effort with `read-only` default permission while sharing the global concurrency cap and in-process `per-session` lock (input stays disabled while that session is running)—consuming **0 AGY tokens**.
+- **Send to Chat & copy `session_id`**: Copy `session_id` in one click; in the side pane (`aux_pane`), **Send to Chat** attaches a concise summary + `session_id` context pill to the main conversation via `updateModelContext` (0 tokens until you send, never auto-wakes the main agent). In the conversation-less `global` sidebar view it falls back to copying the summary.
+
+#### 2. Visual Settings
 - **Runtime & native background status**: Shows DSH detection health, host `mcp_config.json` timeout alignment (`timeoutSeconds: -1` unlimited), and native background mode (`tools.dsh_run.background: "always"`) status; misalignment warnings appear when `timeoutSeconds` is omitted (host default `180`s) or set to a positive value below the bridge timeout plus `60`s headroom.
 - **Default model & reasoning effort**: Searchable grouped picker across all configured providers, `deepseek-official`, and `deepseek-account` (if signed in), or keep `Auto` to follow DSH's source profile default (saved only in `~/.dsh/agy-bridge.json`, leaving your DSH GUI default untouched).
 - **Default timeout** (standard range `10`–`3600` seconds, default `1800`s; raisable up to `7200`s via `DSH_BRIDGE_MAX_TIMEOUT`) and **Default permission mode** (`read-only`, `workspace-write`, `auto`, `danger-full-access`).
@@ -210,14 +221,14 @@ Both the `web` profile and `agy-bridge` persist conversation logs under `~/.dsh/
 
 ## Verification & Development
 
-### Offline guardrails unit tests (zero LLM quota)
+### Offline unit tests (zero LLM quota)
 
-Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patch isolation & early deletion, output redaction, pidfile cleanup, and installer migration without calling any LLM:
+Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patch isolation & early deletion, output redaction, pidfile cleanup, installer migration, and v0.5.0 event bus, bounded ring buffer, rate-limited progress stream, and decoupled panel follow-up/cancel behavior without calling any LLM:
 
 ```bash
 npm test
 # Equivalent to:
-node --test test/v04-guardrails.test.mjs
+node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs
 ```
 
 ### Syntax check & live end-to-end self-tests

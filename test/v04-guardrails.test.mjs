@@ -191,7 +191,11 @@ function createSandbox(label) {
     'utf8'
   );
   const cleanup = () => {
-    rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      /* tolerate transient Windows handle release on temp dir cleanup */
+    }
   };
   return { root, dshHome, agyConfigDir, workDir, profileDir, cleanup };
 }

@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { RunsController } from './runs.js';
 
 type Lang = 'en' | 'zh';
 
@@ -92,6 +93,8 @@ interface NormalizedMcpStatus {
 
 interface Snapshot {
   serverVersion: string;
+  serverPid?: number;
+  activeRunCount?: number;
   dshBinFound: boolean;
   dshBinPath: string | null;
   bridgeProfileReady: boolean;
@@ -321,7 +324,8 @@ let initialResultReceived = false;
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.4.0' }, {});
+const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.5.0' }, {});
+let runsController: RunsController | null = null;
 
 function numOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -1121,7 +1125,7 @@ function renderSnapshot(snap: Snapshot, preserveDraftSelection = false) {
   el('cap-empty-note').hidden = anyCapVisible;
   el('cap-empty-note').textContent = t.capEmpty;
 
-  el('footer-info').textContent = `agy-dsh-bridge v${snap.serverVersion} · ${snap.settingsPath}`;
+  el('footer-info').textContent = `agy-dsh-bridge v${snap.serverVersion}${snap.serverPid ? ` · PID ${snap.serverPid}` : ''} · ${snap.settingsPath}`;
 }
 
 function validateProfileInput(): boolean {
@@ -1292,6 +1296,7 @@ el('lang-toggle').addEventListener('click', () => {
   } else {
     applyStaticTranslations();
   }
+  runsController?.applyTranslations();
 });
 
 el('refresh-btn').addEventListener('click', () => {
@@ -1372,6 +1377,15 @@ app.onhostcontextchanged = (ctx) => {
 
 applyStaticTranslations();
 
+runsController = new RunsController({
+  app,
+  getLang: () => lang,
+  showBanner: showStatus,
+  onActiveTabChange: (tab) => {
+    el<HTMLButtonElement>('refresh-btn').hidden = tab !== 'settings';
+  },
+});
+
 await app.connect();
 const hostCtx = app.getHostContext();
 if (hostCtx?.locale && hostCtx.locale.toLowerCase().startsWith('zh')) {
@@ -1379,6 +1393,7 @@ if (hostCtx?.locale && hostCtx.locale.toLowerCase().startsWith('zh')) {
 }
 applyThemeFromContext(hostCtx);
 applyStaticTranslations();
+runsController.start();
 
 setTimeout(() => {
   if (!initialResultReceived && !currentSnapshot) {

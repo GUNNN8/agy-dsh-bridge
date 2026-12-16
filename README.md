@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./README.en.md)
 
-一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏与侧边栏可视化设置面板。
+一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏、**侧边栏实时会话流与零 AGY 额度轻追问**以及可视化设置面板。
 
 ---
 
@@ -12,16 +12,17 @@
 - **克制且隔离的 AI 工具面（仅 2 个工具）**：
   - `dsh_list_models`：读取 DSH 源配置（默认 `web`）下的所有已配置渠道（对 OpenAI 兼容端点实时拉取 `GET /models`，带 60 秒缓存和静态配置回退）以及内置 `deepseek-official`，并标注当前默认模型。
   - `dsh_run`：通过 `stdin` 把任务传给 DSH headless 模式（突破 Windows 32 KB 命令行长度限制），返回最终答案与用于续聊的 `session_id`。仅在用户明确点名使用 DSH / DeepSeek 时调用。
-- **Antigravity 原生异步后台模式（v0.4.0）**：
+- **Antigravity 原生异步后台模式 & 丰富进度流（v0.4.0 / v0.5.0）**：
   - 通过插件 `mcp_config.json` 配置 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`，在 Antigravity 中每次调用 `dsh_run` 都会**立即返回后台任务 ID**，不阻塞主代理继续其他开发任务；任务完成后由 Antigravity 自动推送结果并唤醒主代理。
-  - 桥接器持续通过 `notifications/progress` 上报当前轮次、工具调用、已耗时与上次事件间隔，直接写入 Antigravity 原生后台任务日志；可通过 `manage_task` 随时查看实时进度或取消（取消时毫秒级下发 `notifications/cancelled` 终止整棵 DSH 子进程树）。
+  - 桥接器完整捕获 DSH `--json` 的 `thinking`、`text`、`tool_call(input)`、`tool_result` 与 `step_end(usage)` 事件（统一脱敏并打时间戳），按最多每 2 秒限流合并推送到 `notifications/progress`（含思考摘要、工具名与关键参数、结果状态/长度、每步 token 用量及 15 秒心跳），直接写入 Antigravity 原生后台任务日志；可通过 `manage_task` 随时查看或取消（取消时毫秒级下发 `notifications/cancelled` 终止整棵 DSH 子进程树）。
   - **天然向后兼容**：其他不支持 `tools.<name>.background` 的标准 MCP 客户端会自动按普通同步方式调用 `dsh_run`。
 - **长任务护栏（超时、双看门狗、并发与防重）**：
   - 内置可配置总超时（默认 `1800` 秒、常规范围 `10`–`3600` 秒、高级上限 `7200` 秒）、启动看门狗（`180` 秒）与空闲看门狗（默认 `1200` 秒，`xhigh`/`max` 思考深度自动抬高至 `1800` 秒），以及全局并发上限、进程内 `per-session` 锁与新会话重复提交拦截。
-- **Antigravity 侧边栏可视化插件（MCP App）**：
-  - 安装为标准 Antigravity 插件（`agy-dsh-bridge`），在**左侧边栏**和**右侧面板 `+` 菜单**提供 **DSH Bridge** 入口。
-  - 可直接在界面里查看 DSH 运行环境与宿主后台模式状态、选择首选模型渠道、调整默认超时（`10`–`3600` 秒）和默认权限级别、开关内置 Office / `dsh-free-search`，并用**勾选框**选择要从 DSH 同步哪些 MCP 插件，无需手改 JSON 或环境变量。
-  - 界面工具通过 `_meta.ui.visibility: ["app"]` 对 AI 模型隐藏，AI 对话侧仍然只看到 `dsh_list_models` 和 `dsh_run`。
+- **Antigravity 侧边栏实时会话流、轻追问与设置面板（MCP App，v0.5.0）**：
+  - 安装为标准 Antigravity 插件（`agy-dsh-bridge`），在**左侧边栏**和**右侧面板 `+` 菜单**提供 **DSH Bridge** 入口（右侧栏开启 `hideFloatingComposer: true`，避免底部浮动输入框遮挡追问栏）。
+  - **会话监视与零 AGY 额度轻追问（「会话」页）**：进程内事件总线保留最近 `10` 次运行（每次运行有界环形缓冲 `2000` 条事件 / `2 MB`），展示主代理与面板发起的全部任务；点进即可查看按步骤更新的时间线（默认折叠 `thinking`、带参数与结果预览的工具卡片、安全 Markdown 渲染正文、每步 token 用量与静默时长），支持一键停止、复制 `session_id`、直接在面板里续聊同一 DSH 会话（fire-and-forget 解耦执行，切面板/重载不会误杀 DSH，**0 AGY token 消耗**），以及点击 **带回主对话** 将摘要与 `session_id` 挂为上下文 pill（在 `global` 视图自动降级为复制摘要，绝不自动唤醒烧钱）。
+  - **可视化设置（「设置」页）**：可直接查看 DSH 运行环境与宿主后台模式状态、选择首选模型渠道、调整默认超时（`10`–`3600` 秒）和默认权限级别、开关内置 Office / `dsh-free-search`，并用**勾选框**选择要从 DSH 同步哪些 MCP 插件，无需手改 JSON 或环境变量。
+  - 所有界面工具（`dsh_settings_*`、`dsh_runs_list`、`dsh_run_events`、`dsh_session_continue`、`dsh_run_cancel`）均通过 `_meta.ui.visibility: ["app"]` 对 AI 模型隐藏，AI 对话侧仍然只看到 `dsh_list_models` 和 `dsh_run`。
 - **多渠道通用 & 官方直连兼容**：
   - 即使只配置了官方 `deepseek-official`（没有自建网关）也可开箱即用。
   - `dsh_run` 同时兼容 `渠道名/模型名`（如 `deepseek-official/deepseek-flash`）与裸 `模型名` 写法。
@@ -84,9 +85,19 @@ node install.mjs
 - **实时进度与中途取消**：桥接器持续通过 `notifications/progress` 上报轮次、工具调用、已耗时与上次事件间隔，直接写入 Antigravity 原生后台任务日志。主代理或用户可随时通过 `manage_task` 查看实时日志，或执行取消操作——取消时 Antigravity 会在毫秒级发送 `notifications/cancelled`，桥接器随即终止整棵 DSH 子进程树。
 - **向后兼容标准 MCP 客户端**：在不支持 `tools.<name>.background` 的其他标准 MCP 客户端中，`dsh_run` 会自动按普通同步工具方式运行并等待结果返回。
 
-### 侧边栏可视化设置面板
+### 侧边栏会话监视、轻追问与可视化设置面板
 
-在 Antigravity **左侧边栏**或**右侧面板 `+` 菜单**点击 **DSH Bridge**，即可图形化调整：
+在 Antigravity **左侧边栏**或**右侧面板 `+` 菜单**点击 **DSH Bridge**，顶部可在 **会话** 与 **设置** 两个视图间切换：
+
+#### 1. 会话监视与轻追问（v0.5.0）
+- **实时运行列表**：统一列出当前桥接进程内最近 `10` 次运行（含主代理 `dsh_run` 与面板追问发起的任务），显示状态、来源、模型、轮次、工具调用数、总耗时与桥接进程 `PID`；面板可见时每 `1` 秒增量轮询，不可见时降频至每 `5` 秒。
+- **步骤时间线**：点进任一运行可按步骤查看脱敏后的实时事件流——默认折叠的 `thinking` 思考块、带入参与结果预览的工具卡片、安全 Markdown 渲染的回复正文以及每步 token `usage`。因 DSH `--json` 仅在步骤提交点（commit point）输出，深度思考期间会如实显示「思考中 · 已静默 Ns」（非逐字打字机）。
+- **零 AGY 额度轻追问与停止**：
+  - 运行中可随时点击 **停止** 终止整棵 DSH 子进程树。
+  - 已有 `session_id` 的运行可直接在底部输入框追问：提交通过 `dsh_session_continue` 以 **fire-and-forget** 方式在服务端独立执行（切换面板或重载不会误杀正在跑的 DSH），沿用原 `cwd`、模型与思考深度，默认 `read-only` 权限，复用同一套全局并发上限与 `per-session` 锁（该会话运行中自动禁用输入），全程 **不消耗任何 AGY token**。
+- **带回主对话与复制 `session_id`**：支持一键复制 `session_id`；在右侧面板（`aux_pane`）提供 **带回主对话** 按钮，通过 `updateModelContext` 把精简摘要与 `session_id` 挂到主对话输入框的上下文 pill 中（发送前零 token，绝不自动唤醒主代理）；在无所属对话的左侧全页（`global`）入口自动降级为复制摘要。
+
+#### 2. 可视化设置
 - **运行环境与后台模式状态**：展示 DSH 安装探测结果、宿主 `mcp_config.json` 超时配置（如 `timeoutSeconds: -1` 不限时长）与原生后台模式（`tools.dsh_run.background: "always"`）生效状态；当宿主省略 `timeoutSeconds`（默认 `180` 秒）或配置了小于桥接器默认超时 `+ 60` 秒余量的正数时，会提示未对齐告警。
 - **默认模型与思考深度**：类似 DSH 的可搜索分组模型选择器，支持跨自定义网关、`deepseek-official` 与 `deepseek-account`（若已登录）点选默认模型及 `reasoning_effort`，也可选择“自动”跟随 DSH 默认模型（仅写入 `~/.dsh/agy-bridge.json`，不会覆盖你的 DSH 网页端默认设置）。
 - **默认超时**（常规范围 `10`–`3600` 秒，默认 `1800` 秒；若通过 `DSH_BRIDGE_MAX_TIMEOUT` 放宽上限最高可达 `7200` 秒）与 **默认运行权限级别**（`read-only` / `workspace-write` / `auto` / `danger-full-access`）。
@@ -210,14 +221,14 @@ node install.mjs
 
 ## 自检与开发
 
-### 离线护栏单元测试（零 LLM 额度消耗）
+### 离线单元测试（零 LLM 额度消耗）
 
-验证超时/双看门狗、并发与防重护栏、临时补丁隔离与早删、输出脱敏、pidfile 清扫及安装器迁移逻辑：
+验证超时/双看门狗、并发与防重护栏、临时补丁隔离与早删、输出脱敏、pidfile 清扫、安装器迁移，以及 v0.5.0 事件总线、有界环形缓冲、限流进度流与面板解耦续聊/取消逻辑：
 
 ```bash
 npm test
 # 等价于：
-node --test test/v04-guardrails.test.mjs
+node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs
 ```
 
 ### 语法检查与端到端自检
