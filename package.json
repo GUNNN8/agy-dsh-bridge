@@ -15,7 +15,7 @@
     "uninstall-bridge": "node uninstall.mjs",
     "selftest": "node selftest.mjs",
     "test": "node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs",
-    "check": "node --check dsh-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/dsh-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/constants.mjs && node --check lib/runs.mjs && node --check scripts/build-ui.mjs",
+    "check": "node --check dsh-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/dsh-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/constants.mjs && node --check lib/runs.mjs && node --check lib/sessions.mjs && node --check lib/attachments.mjs && node --check scripts/build-ui.mjs",
     "build:ui": "node scripts/build-ui.mjs"
   },
   "keywords": [

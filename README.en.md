@@ -18,11 +18,12 @@ A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that con
   - **Seamless backward compatibility**: Standard MCP clients that do not support `tools.<name>.background` automatically call `dsh_run` synchronously as usual.
 - **Built-in Long-Run Guardrails (Timeouts, Watchdogs, Concurrency & Dedup)**:
   - Configurable execution timeout (default `1800`s, standard range `10`–`3600`s, advanced ceiling `7200`s), startup watchdog (`180`s), and idle watchdog (default `1200`s, auto-raised to at least `1800`s for `xhigh`/`max` reasoning effort), plus global concurrency capping, in-process per-session locking, and duplicate submission protection.
-- **Live Sidebar Run Stream, Follow-Up Chat & Settings Panel (MCP App, v0.5.0)**:
-  - Registers as an Antigravity plugin (`agy-dsh-bridge`) with a **DSH Bridge** entrypoint in the **left sidebar** and the **side pane `+` menu** (with `hideFloatingComposer: true` in the side pane so the bottom follow-up bar stays unobstructed).
-  - **Live Run Monitor & Zero-AGY-Token Follow-Up ("Runs" view)**: An in-process event bus retains the last `10` runs (each with a bounded ring buffer of `2000` events / `2 MB`) from both the main agent and panel follow-ups. Open any run to inspect a step-level timeline—collapsible `thinking`, tool cards with input/result previews, safely rendered Markdown, per-step token `usage`, and silence indicators—cancel active runs, copy `session_id`, send follow-up prompts directly to the same DSH session (fire-and-forget decoupled from panel reloads, **0 AGY tokens consumed**), or click **Send to Chat** to attach a summary + `session_id` context pill to the main conversation without auto-waking the main model (falls back to copying in the `global` sidebar view).
+- **Persistent Sidebar Session List, Streaming Chat & Settings Panel (MCP App, v0.5.0)**:
+  - Registers as an Antigravity plugin (`agy-dsh-bridge`) with a **DSH Bridge** entrypoint in the **left sidebar** and the **side pane `+` menu** (with `hideFloatingComposer: true` in the side pane so the sticky chat composer stays unobstructed).
+  - **Two-Level Session List & Zero-AGY-Token Chat ("Sessions" view)**: Aggregates multi-turn runs by `session_id` and persists up to `50` bridge sessions in `~/.dsh/agy-bridge-sessions.json` across restarts. Includes Active/Archived filtering, **`+ New`** to start a fresh 0-AGY-token session from the sidebar, and a per-session `⋯` menu to copy `session_id`, archive/restore, or delete (defaulting to bridge-only removal with an optional unchecked checkbox to also remove the raw `~/.dsh/sessions/` folder).
+  - **Full-Height Streaming Chat & Rich Composer Footer**: Click any session for a continuous multi-turn timeline (collapsible `thinking` and tool cards, safe Markdown replies, silence indicators, and smart auto-scroll with a floating `↓ Latest` button). Each DSH reply has its own checkbox for **selective multi-reply bring-back** (`Send N to Chat`, up to `16,000` chars, always carrying `session_id` and `cwd`, 0 AGY tokens until sent; clipboard fallback in `global` view). The sticky composer toolbar provides per-session **model & reasoning effort** switching, **4-mode permission** selection with inheritance, a real **SVG context occupancy ring** (`(inputTokens + cacheReadTokens + cacheWriteTokens) / contextWindow`), and a **dual-track attachment picker** (workspace file search + local file upload / `Ctrl+V` screenshot paste staged for DSH `read` / `read_image`).
   - **Visual Settings ("Settings" view)**: Inspect DSH environment health and host background/timeout status, pick a primary provider, adjust default timeout (`10`–`3600`s) & permission mode, toggle Office/free-search mounting, and select MCP servers to sync from your DSH `web` profile with checkboxes—without editing JSON files by hand.
-  - All UI-only tools (`dsh_settings_*`, `dsh_runs_list`, `dsh_run_events`, `dsh_session_continue`, `dsh_run_cancel`) use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean (`dsh_list_models` and `dsh_run` only).
+  - All UI-only tools (`dsh_settings_*`, `dsh_sessions_*`, `dsh_session_*`, `dsh_runs_list`, `dsh_run_events`, `dsh_run_cancel`, `dsh_workspace_files`, `dsh_attachment_stage`) use `_meta.ui.visibility: ["app"]`, keeping the AI model's tool list clean (`dsh_list_models` and `dsh_run` only).
 - **Multi-provider & `deepseek-official` friendly**:
   - Works out of the box if you only use `deepseek-official`, or with any custom providers declared under `llm-pi-ai` in your DSH `web` profile.
   - Supports both `provider/model` (e.g., `deepseek-official/deepseek-flash`, `openrouter/anthropic/claude-sonnet-4`) and bare `model` names.
@@ -89,13 +90,16 @@ By default, the Antigravity plugin configures `timeoutSeconds: -1` and `tools.ds
 
 Open **DSH Bridge** from Antigravity's **left sidebar** or the **side pane `+` menu**, and switch between **Runs** and **Settings** at the top:
 
-#### 1. Live Run Monitor & Follow-Up Chat (v0.5.0)
-- **Unified run list**: Lists the last `10` runs in the bridge process (both main-agent `dsh_run` calls and panel-initiated follow-ups) with status, origin, model, turn count, tool calls, elapsed duration, and bridge `PID`. Polls incrementally every `1`s while visible and slows to `5`s when hidden.
-- **Step-level timeline**: Click any run to inspect its redacted event stream—collapsible `thinking` blocks, tool cards with input/result previews, safely rendered Markdown responses, and per-step token `usage`. Because `dsh --json` emits at step commit points (not token-by-token streaming), quiet deep-reasoning periods explicitly display *"Thinking · quiet for Ns"*.
-- **Zero-AGY-token follow-up & cancellation**:
-  - Click **Stop** on any active run to terminate its full DSH child process tree.
-  - Once a run has a `session_id`, type a follow-up right in the bottom composer: `dsh_session_continue` launches DSH **fire-and-forget** decoupled from the panel's RPC request (closing or reloading the pane never kills DSH), inheriting the original `cwd`, model, and reasoning effort with `read-only` default permission while sharing the global concurrency cap and in-process `per-session` lock (input stays disabled while that session is running)—consuming **0 AGY tokens**.
-- **Send to Chat & copy `session_id`**: Copy `session_id` in one click; in the side pane (`aux_pane`), **Send to Chat** attaches a concise summary + `session_id` context pill to the main conversation via `updateModelContext` (0 tokens until you send, never auto-wakes the main agent). In the conversation-less `global` sidebar view it falls back to copying the summary.
+#### 1. Persistent Session List & Streaming Chat (v0.5.0)
+- **Persistent multi-turn session list**: Groups main-agent `dsh_run` turns and sidebar follow-ups by `session_id` and persists up to `50` sessions in `~/.dsh/agy-bridge-sessions.json` across restarts. Switch between **Active** and **Archived** views, click **`+ New`** to start a fresh 0-AGY-token session from the sidebar, or open the right-side `⋯` menu to copy `session_id`, archive/restore, or delete (confirmation modal defaults to bridge-only removal with an optional unchecked checkbox to also delete the raw `~/.dsh/sessions/` folder; active running sessions must be stopped first).
+- **Full-height streaming chat view**: Click any session to view all turns in one continuous stream—collapsible `thinking` blocks, tool cards with input/result previews, safely rendered Markdown, and per-step token `usage`. Smart auto-scroll stays anchored at the bottom while streaming and reveals a floating `↓ Latest` button only when you scroll up; quiet deep-reasoning periods explicitly display *"Thinking · quiet for Ns"*.
+- **Zero-AGY-token chat & sticky composer footer**:
+  - Messages run **fire-and-forget** decoupled from panel reloads while sharing the global concurrency cap and in-process `per-session` lock, with one-click **Stop** cancellation and **0 AGY tokens consumed**.
+  - **Model & reasoning effort switcher**: Override the model and `reasoning_effort` for the next turn in the current session without modifying global Settings defaults.
+  - **4-mode permission switcher with inheritance**: Choose among `read-only`, `workspace-write`, `auto`, and `danger-full-access` (visually highlighted as high risk); follow-ups automatically inherit the session's previous permission mode.
+  - **Live context occupancy ring**: SVG circular indicator computed from DSH's latest step prompt pressure `(inputTokens + cacheReadTokens + cacheWriteTokens) / contextWindow`, with a click popover showing exact occupancy and cumulative session token usage.
+  - **Dual-track attachments (`+` & `Ctrl+V`)**: Search and reference workspace files directly (zero-copy relative paths), or upload local files / paste screenshots (`≤ 4 MiB` per file, staged at `0o600` in `~/.dsh/.agy-bridge-tmp/attachments/` for DSH's `read` / `read_image` tools).
+- **Selective multi-reply Send to Chat**: Check 1–N key DSH replies and click **Send N to Chat** to attach them via `updateModelContext` (up to `16,000` chars total, always including `session_id` and `cwd`, 0 AGY tokens until sent; automatically falls back to clipboard in the `global` sidebar view).
 
 #### 2. Visual Settings
 - **Runtime & native background status**: Shows DSH detection health, host `mcp_config.json` timeout alignment (`timeoutSeconds: -1` unlimited), and native background mode (`tools.dsh_run.background: "always"`) status; misalignment warnings appear when `timeoutSeconds` is omitted (host default `180`s) or set to a positive value below the bridge timeout plus `60`s headroom.
@@ -181,6 +185,7 @@ Saved UI overrides in `~/.dsh/agy-bridge.json` take precedence over environment 
 | `DSH_BRIDGE_OFFICE` | `true` | Set `0` or `false` to disable mounting DSH's built-in Office suite |
 | `DSH_BRIDGE_FREE_SEARCH` | `true` | Set `0` or `false` to disable mounting `dsh-free-search` |
 | `DSH_BRIDGE_SETTINGS` | `~/.dsh/agy-bridge.json` | Custom path for persisted UI settings JSON |
+| `DSH_BRIDGE_SESSIONS_FILE` | `~/.dsh/agy-bridge-sessions.json` | Custom path for persisted sidebar session store JSON |
 | `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge` (plugin) / `dsh-bridge` (standalone) | Server key checked on startup and in the settings panel for host timeout (`-1`) & background status |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | Override Antigravity config directory |
 
@@ -223,7 +228,7 @@ Both the `web` profile and `agy-bridge` persist conversation logs under `~/.dsh/
 
 ### Offline unit tests (zero LLM quota)
 
-Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patch isolation & early deletion, output redaction, pidfile cleanup, installer migration, and v0.5.0 event bus, bounded ring buffer, rate-limited progress stream, and decoupled panel follow-up/cancel behavior without calling any LLM:
+Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patch isolation & early deletion, output redaction, pidfile cleanup, installer migration, and v0.5.0 event bus, persistent multi-turn session store, archive/delete guards, context occupancy math, model & 4-mode permission overrides, dual-track attachment safety, and UI bundle integrity without calling any LLM:
 
 ```bash
 npm test

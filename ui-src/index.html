@@ -5,287 +5,474 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <!-- Bundled single-file MCP App UI built from ui-src/ via npm run build:ui -->
-    <title>DSH Bridge Settings</title>
+    <title>DSH Bridge</title>
     <style>/*__INLINE_CSS__*/</style>
   </head>
   <body>
     <header class="topbar">
-      <div class="topbar-title">
-        <h1 id="page-title">DSH Bridge</h1>
-        <p id="page-subtitle" class="muted">Configure how Antigravity talks to DeepSeek Harness (DSH).</p>
+      <div class="topbar-row">
+        <div class="topbar-brand">
+          <h1 id="page-title">DSH Bridge</h1>
+        </div>
+        <nav class="view-tabs" role="tablist" aria-label="DSH Bridge views">
+          <button
+            id="tab-runs"
+            type="button"
+            class="view-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-runs"
+          >
+            <span id="tab-runs-label">Sessions</span>
+            <span id="tab-runs-badge" class="tab-badge" hidden></span>
+          </button>
+          <button
+            id="tab-settings"
+            type="button"
+            class="view-tab"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-settings"
+          >
+            <span id="tab-settings-label">Settings</span>
+          </button>
+        </nav>
+        <div class="topbar-actions">
+          <button id="lang-toggle" type="button" class="btn btn-ghost btn-sm" aria-label="Switch language">中文</button>
+          <button id="refresh-btn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
       </div>
-      <div class="topbar-actions">
-        <button id="lang-toggle" type="button" class="btn btn-ghost" aria-label="Switch language">中文</button>
-        <button id="refresh-btn" type="button" class="btn btn-secondary">Test &amp; Refresh</button>
-      </div>
+      <p id="page-subtitle" class="muted topbar-subtitle">Configure how Antigravity talks to DeepSeek Harness (DSH).</p>
     </header>
 
-    <main>
-      <div id="loading-bar" class="loading-bar" hidden>
-        <progress aria-label="Loading settings"></progress>
-      </div>
+    <div id="loading-bar" class="loading-bar" hidden>
+      <progress aria-label="Loading"></progress>
+    </div>
 
-      <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden>
+      <span id="status-banner-text" class="status-banner-text"></span>
+      <button id="status-banner-close" type="button" class="icon-btn icon-btn-xs" aria-label="Dismiss notification">×</button>
+    </div>
 
-      <nav class="view-tabs" role="tablist" aria-label="DSH Bridge views">
-        <button
-          id="tab-runs"
-          type="button"
-          class="view-tab"
-          role="tab"
-          aria-selected="false"
-          aria-controls="panel-runs"
-        >
-          <span id="tab-runs-label">Runs</span>
-          <span id="tab-runs-badge" class="tab-badge" hidden></span>
-        </button>
-        <button
-          id="tab-settings"
-          type="button"
-          class="view-tab"
-          role="tab"
-          aria-selected="true"
-          aria-controls="panel-settings"
-        >
-          <span id="tab-settings-label">Settings</span>
-        </button>
-      </nav>
-
-      <div id="panel-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
-        <section class="card" aria-labelledby="runs-heading">
-          <div class="runs-header">
-            <div class="runs-header-left">
-              <h2 id="runs-heading">Tracked Runs</h2>
-              <span id="runs-meta" class="hint"></span>
+    <main class="main-shell">
+      <!-- ==================== SESSIONS TAB (2-LEVEL MASTER-DETAIL) ==================== -->
+      <div id="panel-runs" class="panel-sessions" role="tabpanel" aria-labelledby="tab-runs" hidden>
+        <!-- Level 1: Session List View -->
+        <section id="sessions-list-view" class="sessions-list-view" aria-labelledby="runs-heading">
+          <div class="sessions-toolbar">
+            <div class="filter-pills" role="group" aria-label="Session filter">
+              <button id="filter-active-btn" type="button" class="filter-pill" aria-pressed="true">
+                <span id="filter-active-label">Active</span>
+                <span id="filter-active-count" class="filter-count">0</span>
+              </button>
+              <button id="filter-archived-btn" type="button" class="filter-pill" aria-pressed="false">
+                <span id="filter-archived-label">Archived</span>
+                <span id="filter-archived-count" class="filter-count">0</span>
+              </button>
             </div>
-            <button id="runs-refresh-btn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+            <div class="sessions-toolbar-right">
+              <button id="runs-refresh-btn" type="button" class="icon-btn" title="Refresh" aria-label="Refresh">↻</button>
+              <button id="new-session-btn" type="button" class="btn btn-primary btn-sm">+ New</button>
+            </div>
           </div>
 
-          <div id="runs-empty" class="runs-empty">
-            <p id="runs-empty-title" class="runs-empty-title">No DSH runs recorded in this bridge session yet.</p>
-            <p id="runs-empty-hint" class="hint">Ask Antigravity to run a task with dsh_run, and its live steps will appear here.</p>
-            <button id="runs-go-settings" type="button" class="btn btn-secondary btn-sm">Open Settings</button>
+          <div class="sessions-subbar">
+            <h2 id="runs-heading" class="sr-only">Sessions</h2>
+            <span id="runs-meta" class="hint sessions-meta"></span>
           </div>
 
-          <div id="runs-list" class="runs-list" hidden></div>
+          <div id="runs-empty" class="runs-empty" hidden>
+            <p id="runs-empty-title" class="runs-empty-title">No DSH sessions yet.</p>
+            <p id="runs-empty-hint" class="hint">Start a new 0-AGY-token session here, or ask Antigravity to run a task with dsh_run.</p>
+            <div class="runs-empty-actions">
+              <button id="empty-new-session-btn" type="button" class="btn btn-primary btn-sm">+ New Session</button>
+              <button id="runs-go-settings" type="button" class="btn btn-secondary btn-sm">Open Settings</button>
+            </div>
+          </div>
+
+          <div id="sessions-list" class="sessions-list"></div>
         </section>
 
-        <section id="run-detail-card" class="card run-detail-card" hidden>
-          <div class="run-detail-header">
-            <div class="run-detail-title-row">
-              <span id="run-detail-status" class="badge"></span>
-              <h2 id="run-detail-title" class="run-detail-title"></h2>
+        <!-- Level 2: Full-Height Streaming Chat View -->
+        <section id="session-chat-view" class="session-chat-view" hidden>
+          <header class="chat-header">
+            <div class="chat-header-top">
+              <button id="chat-back-btn" type="button" class="icon-btn" title="Back to sessions" aria-label="Back to sessions">←</button>
+              <div class="chat-title-wrap">
+                <span id="chat-status-badge" class="badge" hidden></span>
+                <h2 id="chat-title" class="chat-title">Session</h2>
+              </div>
+              <div class="chat-header-actions">
+                <button id="chat-stop-btn" type="button" class="btn btn-danger btn-xs" hidden>Stop</button>
+                <button id="chat-more-btn" type="button" class="icon-btn" title="Session actions" aria-label="Session actions" hidden>⋯</button>
+              </div>
             </div>
-            <p id="run-detail-meta" class="run-detail-meta"></p>
-            <div class="run-detail-actions">
-              <button id="run-stop-btn" type="button" class="btn btn-danger btn-sm" hidden>Stop</button>
-              <button id="run-copy-sid-btn" type="button" class="btn btn-secondary btn-sm" hidden>Copy session_id</button>
-              <button id="run-send-chat-btn" type="button" class="btn btn-primary btn-sm" hidden>Send to Chat</button>
-              <label class="autoscroll-toggle">
-                <input id="run-autoscroll" type="checkbox" checked />
-                <span id="lbl-run-autoscroll">Auto-scroll</span>
-              </label>
+
+            <!-- Draft New Session cwd bar -->
+            <div id="draft-cwd-bar" class="draft-cwd-bar" hidden>
+              <label for="draft-cwd-input" id="lbl-draft-cwd" class="draft-cwd-label">Workspace</label>
+              <input
+                id="draft-cwd-input"
+                type="text"
+                class="draft-cwd-input"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
             </div>
+
+            <!-- Existing Session metadata + pure multi-select Bring-Back bar -->
+            <div id="chat-context-bar" class="chat-context-bar" hidden>
+              <div class="chat-meta-left">
+                <button id="chat-sid-chip" type="button" class="sid-chip" title="Click to copy session_id" hidden></button>
+                <span id="chat-cwd-chip" class="cwd-chip"></span>
+              </div>
+              <div class="chat-bringback-controls">
+                <button id="chat-clear-picks-btn" type="button" class="btn btn-ghost btn-xs" hidden>Clear</button>
+                <button id="chat-send-picked-btn" type="button" class="btn btn-secondary btn-xs" disabled>Send to Chat</button>
+              </div>
+            </div>
+          </header>
+
+          <p id="chat-dropped-notice" class="alert alert-info chat-inline-alert" hidden></p>
+
+          <div class="chat-stream-wrap">
+            <div id="chat-stream" class="chat-stream" role="log" aria-live="off"></div>
+            <button id="chat-scroll-bottom-btn" type="button" class="scroll-bottom-btn" hidden>
+              ↓ <span id="lbl-scroll-bottom">Bottom</span>
+            </button>
           </div>
 
-          <p id="run-dropped-notice" class="alert alert-info" hidden></p>
+          <div id="chat-quiet-bar" class="run-quiet-bar" hidden></div>
 
-          <div id="run-timeline" class="run-timeline" role="log" aria-live="off"></div>
+          <!-- Sticky Bottom Chat Composer -->
+          <form id="chat-composer" class="chat-composer" novalidate>
+            <div id="composer-attachments" class="composer-attachments" hidden></div>
+            <p id="composer-vision-warn" class="composer-vision-warn" hidden></p>
 
-          <div id="run-quiet-bar" class="run-quiet-bar" hidden></div>
-
-          <form id="followup-form" class="followup-form" novalidate>
+            <label for="composer-input" class="sr-only" id="lbl-composer-input">Message to DSH</label>
             <textarea
-              id="followup-input"
-              class="followup-input"
+              id="composer-input"
+              class="composer-input"
               rows="2"
-              placeholder="Ask a follow-up on this DSH session (0 AGY tokens, Ctrl+Enter to send)..."
-              disabled
+              placeholder="Message DSH (Enter to send, Shift+Enter newline, Ctrl+V paste image)..."
             ></textarea>
-            <div class="followup-footer">
-              <span id="followup-note" class="hint followup-note"></span>
-              <button id="followup-send-btn" type="submit" class="btn btn-primary btn-sm" disabled>Send Follow-up</button>
+
+            <div class="composer-bar">
+              <div class="composer-bar-left">
+                <button
+                  id="composer-attach-btn"
+                  type="button"
+                  class="composer-chip-btn"
+                  popovertarget="composer-attach-popover"
+                  title="Attach workspace file or upload image/file"
+                  aria-label="Attach file"
+                >+</button>
+
+                <button
+                  id="composer-model-btn"
+                  type="button"
+                  class="composer-chip-btn composer-model-btn"
+                  popovertarget="composer-model-popover"
+                  title="Switch model & reasoning effort for this session"
+                >
+                  <span id="composer-model-label" class="composer-chip-text">Auto</span>
+                  <span class="composer-caret" aria-hidden="true">▾</span>
+                </button>
+
+                <button
+                  id="composer-perm-btn"
+                  type="button"
+                  class="composer-chip-btn composer-perm-btn"
+                  popovertarget="composer-perm-popover"
+                  title="Permission mode for this session"
+                >
+                  <span id="composer-perm-label" class="composer-chip-text">read-only</span>
+                  <span class="composer-caret" aria-hidden="true">▾</span>
+                </button>
+              </div>
+
+              <div class="composer-bar-right">
+                <button
+                  id="composer-ctx-btn"
+                  type="button"
+                  class="composer-ctx-btn"
+                  popovertarget="composer-ctx-popover"
+                  title="Context window usage"
+                  aria-label="Context window usage"
+                >
+                  <svg class="ctx-ring-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <circle class="ctx-ring-track" cx="12" cy="12" r="9" />
+                    <circle id="ctx-ring-arc" class="ctx-ring-arc" cx="12" cy="12" r="9" stroke-dasharray="56.55" stroke-dashoffset="56.55" />
+                  </svg>
+                  <span id="composer-ctx-pct" class="composer-ctx-pct">—</span>
+                </button>
+
+                <button id="composer-submit-btn" type="submit" class="btn btn-primary btn-sm composer-send-btn">Send</button>
+              </div>
             </div>
           </form>
+
+          <!-- Hidden native file input for local upload -->
+          <input id="local-file-input" type="file" multiple hidden />
+
+          <!-- Composer Popovers (native Popover API + CSS Anchor Positioning progressive enhancement) -->
+          <div id="composer-attach-popover" popover="auto" class="composer-popover attach-popover">
+            <div class="popover-tabs" role="tablist">
+              <button id="attach-tab-ws" type="button" class="popover-tab" aria-selected="true">Workspace</button>
+              <button id="attach-tab-local" type="button" class="popover-tab" aria-selected="false">Local / Image</button>
+            </div>
+            <div id="attach-pane-ws" class="popover-body">
+              <input
+                id="ws-file-search"
+                type="search"
+                class="popover-search"
+                placeholder="Search workspace files..."
+                aria-label="Search workspace files"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <div id="ws-file-list" class="popover-list"></div>
+            </div>
+            <div id="attach-pane-local" class="popover-body" hidden>
+              <p id="attach-local-hint" class="hint">Pick local files or images (≤ 4 MiB each), or press Ctrl+V in the message box to paste a screenshot.</p>
+              <button id="attach-pick-local-btn" type="button" class="btn btn-secondary btn-sm attach-local-btn">Choose Local File(s)…</button>
+              <p id="attach-local-status" class="hint" hidden></p>
+            </div>
+          </div>
+
+          <div id="composer-model-popover" popover="auto" class="composer-popover model-popover">
+            <div class="popover-body">
+              <input
+                id="composer-model-search"
+                type="search"
+                class="popover-search"
+                placeholder="Search models or providers..."
+                aria-label="Search models"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+              <div id="composer-model-list" class="popover-list"></div>
+              <div class="effort-bar">
+                <span id="lbl-composer-effort" class="effort-bar-label">Reasoning</span>
+                <div id="composer-effort-pills" class="effort-pills"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="composer-perm-popover" popover="auto" class="composer-popover perm-popover">
+            <div id="composer-perm-list" class="popover-body perm-popover-list"></div>
+          </div>
+
+          <div id="composer-ctx-popover" popover="auto" class="composer-popover ctx-popover">
+            <div id="composer-ctx-details" class="popover-body ctx-popover-body"></div>
+          </div>
         </section>
       </div>
 
+      <!-- ==================== SETTINGS TAB (PRESERVED) ==================== -->
       <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
-      <section class="card" aria-labelledby="health-heading">
-        <h2 id="health-heading">Environment Status</h2>
-        <dl id="health-grid" class="health-grid"></dl>
-        <div id="guardrails-strip" class="guardrails-strip" aria-label="Active guardrails"></div>
-        <p id="timeout-warning" class="alert alert-warning" hidden></p>
-        <p id="host-upgrade-hint" class="alert alert-info" hidden></p>
-      </section>
+        <section class="card" aria-labelledby="health-heading">
+          <h2 id="health-heading">Environment Status</h2>
+          <dl id="health-grid" class="health-grid"></dl>
+          <div id="guardrails-strip" class="guardrails-strip" aria-label="Active guardrails"></div>
+          <p id="timeout-warning" class="alert alert-warning" hidden></p>
+          <p id="host-upgrade-hint" class="alert alert-info" hidden></p>
+        </section>
 
-      <form id="settings-form" aria-labelledby="page-title" novalidate>
-        <section class="card" aria-labelledby="model-heading">
-          <h2 id="model-heading">Model &amp; Provider</h2>
+        <form id="settings-form" aria-labelledby="page-title" novalidate>
+          <section class="card" aria-labelledby="model-heading">
+            <h2 id="model-heading">Model &amp; Provider</h2>
 
-          <div class="field">
-            <label for="model-picker-trigger" id="lbl-default-model">Default model for dsh_run</label>
-            <span id="hint-default-model" class="hint">Used when dsh_run omits model. Does not change DSH web profile settings.</span>
-            <div id="model-picker" class="picker">
-              <button
-                id="model-picker-trigger"
-                type="button"
-                class="picker-trigger"
-                aria-expanded="false"
-                aria-controls="model-picker-panel"
-                aria-describedby="hint-default-model"
-              >
-                <span id="model-picker-summary" class="picker-summary">
-                  <span id="model-picker-title" class="picker-title">Auto</span>
-                  <span id="model-picker-sub" class="picker-sub"></span>
-                </span>
-                <span class="picker-chevron" aria-hidden="true">▾</span>
-              </button>
+            <div class="field">
+              <label for="model-picker-trigger" id="lbl-default-model">Default model for dsh_run</label>
+              <span id="hint-default-model" class="hint">Used when dsh_run omits model. Does not change DSH web profile settings.</span>
+              <div id="model-picker" class="picker">
+                <button
+                  id="model-picker-trigger"
+                  type="button"
+                  class="picker-trigger"
+                  aria-expanded="false"
+                  aria-controls="model-picker-panel"
+                  aria-describedby="hint-default-model"
+                >
+                  <span id="model-picker-summary" class="picker-summary">
+                    <span id="model-picker-title" class="picker-title">Auto</span>
+                    <span id="model-picker-sub" class="picker-sub"></span>
+                  </span>
+                  <span class="picker-chevron" aria-hidden="true">▾</span>
+                </button>
 
-              <div id="model-picker-panel" class="picker-panel" hidden>
-                <div class="picker-search-wrap">
+                <div id="model-picker-panel" class="picker-panel" hidden>
+                  <div class="picker-search-wrap">
+                    <input
+                      id="model-search"
+                      type="search"
+                      placeholder="Search models..."
+                      aria-label="Search models"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div id="model-picker-list" class="picker-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="default-effort" id="lbl-default-effort">Default reasoning effort</label>
+              <span id="hint-default-effort" class="hint">Applied when dsh_run omits reasoning_effort.</span>
+              <select id="default-effort" name="defaultReasoningEffort" aria-describedby="hint-default-effort"></select>
+            </div>
+
+            <details class="details-box">
+              <summary id="summary-advanced">Advanced: Source profile, bare-name provider &amp; diagnostics</summary>
+              <div class="details-body">
+                <div class="field">
+                  <label for="web-profile" id="lbl-web-profile">Source DSH profile</label>
+                  <span id="hint-web-profile" class="hint">Reads providers, default model, and MCP list from this DSH profile (default: web).</span>
                   <input
-                    id="model-search"
-                    type="search"
-                    placeholder="Search models..."
-                    aria-label="Search models"
+                    id="web-profile"
+                    name="webProfile"
+                    type="text"
+                    list="profile-suggestions"
+                    aria-describedby="hint-web-profile err-web-profile"
                     autocorrect="off"
                     autocapitalize="none"
                     spellcheck="false"
+                    required
                   />
+                  <datalist id="profile-suggestions"></datalist>
+                  <span id="err-web-profile" class="field-error" hidden></span>
                 </div>
-                <div id="model-picker-list" class="picker-list"></div>
+
+                <div class="field">
+                  <label for="primary-provider" id="lbl-primary-provider">Primary query provider (bare names)</label>
+                  <span id="hint-primary-provider" class="hint">Searched first when a task passes a bare model name without provider/.</span>
+                  <select id="primary-provider" name="primaryProvider" aria-describedby="hint-primary-provider"></select>
+                </div>
+
+                <div class="table-wrap">
+                  <table>
+                    <caption id="models-caption">Configured and built-in model providers available to DSH</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" id="col-provider">Provider</th>
+                        <th scope="col" id="col-source">Source</th>
+                        <th scope="col" id="col-cred">Credential</th>
+                        <th scope="col" id="col-count">Models</th>
+                      </tr>
+                    </thead>
+                    <tbody id="providers-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <section class="card" aria-labelledby="perm-heading">
+            <h2 id="perm-heading">Execution &amp; Permission Defaults</h2>
+
+            <div class="field">
+              <label for="default-timeout" id="lbl-default-timeout">Default run timeout (seconds)</label>
+              <span id="hint-default-timeout" class="hint">Default: 1800s (30 min). Standard range: 10–3600s (native background runs do not block the main agent; raise up to 7200s via DSH_BRIDGE_MAX_TIMEOUT).</span>
+              <input
+                id="default-timeout"
+                name="defaultTimeout"
+                type="number"
+                min="10"
+                max="3600"
+                step="1"
+                placeholder="1800"
+                inputmode="numeric"
+                aria-describedby="hint-default-timeout note-timeout-idle err-default-timeout"
+                required
+              />
+              <span id="note-timeout-idle" class="field-note" hidden></span>
+              <span id="err-default-timeout" class="field-error" hidden></span>
+            </div>
+
+            <fieldset class="fieldset">
+              <legend id="legend-perm">Permission level used when dsh_run omits permission_mode</legend>
+              <div id="perm-options" class="radio-stack"></div>
+            </fieldset>
+          </section>
+
+          <section class="card" aria-labelledby="cap-heading">
+            <h2 id="cap-heading">Capabilities &amp; MCP Sync</h2>
+
+            <p id="cap-empty-note" class="hint" hidden></p>
+
+            <div id="cap-toggle-list" class="toggle-list">
+              <div id="row-office" class="toggle-row" hidden>
+                <div class="toggle-copy">
+                  <label for="enable-office" id="lbl-enable-office">Mount built-in Office suite</label>
+                  <span id="status-office" class="hint"></span>
+                </div>
+                <input id="enable-office" name="enableOffice" type="checkbox" switch />
+              </div>
+
+              <div id="row-free-search" class="toggle-row" hidden>
+                <div class="toggle-copy">
+                  <label for="enable-free-search" id="lbl-enable-free-search">Mount dsh-free-search</label>
+                  <span id="status-free-search" class="hint"></span>
+                </div>
+                <input id="enable-free-search" name="enableFreeSearch" type="checkbox" switch />
+              </div>
+
+              <div id="row-sync-all-mcp" class="toggle-row" hidden>
+                <div class="toggle-copy">
+                  <label for="sync-all-mcp" id="lbl-sync-all-mcp">Sync all enabled MCP servers from source profile</label>
+                  <span id="hint-sync-all-mcp" class="hint"></span>
+                </div>
+                <input id="sync-all-mcp" name="syncAllMcp" type="checkbox" switch />
               </div>
             </div>
+
+            <fieldset class="fieldset" id="mcp-fieldset" hidden>
+              <legend id="legend-mcp">Select MCP servers to sync into headless runs</legend>
+              <div id="mcp-list" class="mcp-list"></div>
+            </fieldset>
+          </section>
+
+          <div class="form-actions">
+            <button id="save-btn" type="submit" class="btn btn-primary">Save Settings</button>
+            <button id="reset-btn" type="button" class="btn btn-secondary">Reset to Defaults</button>
           </div>
-
-          <div class="field">
-            <label for="default-effort" id="lbl-default-effort">Default reasoning effort</label>
-            <span id="hint-default-effort" class="hint">Applied when dsh_run omits reasoning_effort.</span>
-            <select id="default-effort" name="defaultReasoningEffort" aria-describedby="hint-default-effort"></select>
-          </div>
-
-          <details class="details-box">
-            <summary id="summary-advanced">Advanced: Source profile, bare-name provider &amp; diagnostics</summary>
-            <div class="details-body">
-              <div class="field">
-                <label for="web-profile" id="lbl-web-profile">Source DSH profile</label>
-                <span id="hint-web-profile" class="hint">Reads providers, default model, and MCP list from this DSH profile (default: web).</span>
-                <input
-                  id="web-profile"
-                  name="webProfile"
-                  type="text"
-                  list="profile-suggestions"
-                  aria-describedby="hint-web-profile err-web-profile"
-                  autocorrect="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                  required
-                />
-                <datalist id="profile-suggestions"></datalist>
-                <span id="err-web-profile" class="field-error" hidden></span>
-              </div>
-
-              <div class="field">
-                <label for="primary-provider" id="lbl-primary-provider">Primary query provider (bare names)</label>
-                <span id="hint-primary-provider" class="hint">Searched first when a task passes a bare model name without provider/.</span>
-                <select id="primary-provider" name="primaryProvider" aria-describedby="hint-primary-provider"></select>
-              </div>
-
-              <div class="table-wrap">
-                <table>
-                  <caption id="models-caption">Configured and built-in model providers available to DSH</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col" id="col-provider">Provider</th>
-                      <th scope="col" id="col-source">Source</th>
-                      <th scope="col" id="col-cred">Credential</th>
-                      <th scope="col" id="col-count">Models</th>
-                    </tr>
-                  </thead>
-                  <tbody id="providers-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <section class="card" aria-labelledby="perm-heading">
-          <h2 id="perm-heading">Execution &amp; Permission Defaults</h2>
-
-          <div class="field">
-            <label for="default-timeout" id="lbl-default-timeout">Default run timeout (seconds)</label>
-            <span id="hint-default-timeout" class="hint">Default: 1800s (30 min). Standard range: 10–3600s (native background runs do not block the main agent; raise up to 7200s via DSH_BRIDGE_MAX_TIMEOUT).</span>
-            <input
-              id="default-timeout"
-              name="defaultTimeout"
-              type="number"
-              min="10"
-              max="3600"
-              step="1"
-              placeholder="1800"
-              inputmode="numeric"
-              aria-describedby="hint-default-timeout note-timeout-idle err-default-timeout"
-              required
-            />
-            <span id="note-timeout-idle" class="field-note" hidden></span>
-            <span id="err-default-timeout" class="field-error" hidden></span>
-          </div>
-
-          <fieldset class="fieldset">
-            <legend id="legend-perm">Permission level used when dsh_run omits permission_mode</legend>
-            <div id="perm-options" class="radio-stack"></div>
-          </fieldset>
-        </section>
-
-        <section class="card" aria-labelledby="cap-heading">
-          <h2 id="cap-heading">Capabilities &amp; MCP Sync</h2>
-
-          <p id="cap-empty-note" class="hint" hidden></p>
-
-          <div id="cap-toggle-list" class="toggle-list">
-            <div id="row-office" class="toggle-row" hidden>
-              <div class="toggle-copy">
-                <label for="enable-office" id="lbl-enable-office">Mount built-in Office suite</label>
-                <span id="status-office" class="hint"></span>
-              </div>
-              <input id="enable-office" name="enableOffice" type="checkbox" switch />
-            </div>
-
-            <div id="row-free-search" class="toggle-row" hidden>
-              <div class="toggle-copy">
-                <label for="enable-free-search" id="lbl-enable-free-search">Mount dsh-free-search</label>
-                <span id="status-free-search" class="hint"></span>
-              </div>
-              <input id="enable-free-search" name="enableFreeSearch" type="checkbox" switch />
-            </div>
-
-            <div id="row-sync-all-mcp" class="toggle-row" hidden>
-              <div class="toggle-copy">
-                <label for="sync-all-mcp" id="lbl-sync-all-mcp">Sync all enabled MCP servers from source profile</label>
-                <span id="hint-sync-all-mcp" class="hint"></span>
-              </div>
-              <input id="sync-all-mcp" name="syncAllMcp" type="checkbox" switch />
-            </div>
-          </div>
-
-          <fieldset class="fieldset" id="mcp-fieldset" hidden>
-            <legend id="legend-mcp">Select MCP servers to sync into headless runs</legend>
-            <div id="mcp-list" class="mcp-list"></div>
-          </fieldset>
-        </section>
-
-        <div class="form-actions">
-          <button id="save-btn" type="submit" class="btn btn-primary">Save Settings</button>
-          <button id="reset-btn" type="button" class="btn btn-secondary">Reset to Defaults</button>
-        </div>
-      </form>
+        </form>
       </div>
     </main>
 
-    <footer class="footer">
+    <footer id="page-footer" class="footer">
       <span id="footer-info" class="muted"></span>
     </footer>
+
+    <!-- Shared row/header contextual action popover (button-group pattern) -->
+    <div id="session-action-menu" popover="auto" class="popover-menu">
+      <button id="menu-copy-sid" type="button" class="popover-menu-item">Copy session_id</button>
+      <button id="menu-archive" type="button" class="popover-menu-item">Archive</button>
+      <button id="menu-delete" type="button" class="popover-menu-item is-danger">Delete…</button>
+    </div>
+
+    <!-- Native modal <dialog> for destructive delete confirmation -->
+    <dialog id="delete-session-dialog" class="confirm-dialog" aria-labelledby="delete-dialog-title">
+      <h1 id="delete-dialog-title" class="dialog-title">Delete Session</h1>
+      <p id="delete-dialog-desc" class="dialog-desc"></p>
+      <label id="delete-disk-row" class="dialog-check-row" hidden>
+        <input id="delete-disk-checkbox" type="checkbox" />
+        <span class="dialog-check-copy">
+          <span id="delete-disk-label" class="dialog-check-title"></span>
+          <span id="delete-disk-warn" class="hint"></span>
+        </span>
+      </label>
+      <form method="dialog" class="dialog-actions">
+        <button id="delete-cancel-btn" type="submit" value="cancel" class="btn btn-secondary btn-sm" autofocus>Cancel</button>
+        <button id="delete-confirm-btn" type="submit" value="delete" class="btn btn-danger btn-sm">Delete</button>
+      </form>
+    </dialog>
 
     <script type="module">/*__INLINE_JS__*/</script>
   </body>

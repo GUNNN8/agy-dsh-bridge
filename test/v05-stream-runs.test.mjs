@@ -22,6 +22,17 @@ import {
   createProgressCoalescer,
   summarizeToolInput,
 } from '../lib/runs.mjs';
+import {
+  SessionStore,
+  computeContextOccupancy,
+  deleteDshDiskSession,
+} from '../lib/sessions.mjs';
+import {
+  listWorkspaceFiles,
+  stageAttachment,
+  validateAndFormatAttachments,
+} from '../lib/attachments.mjs';
+import { extractContextWindow } from '../lib/catalog.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
@@ -109,8 +120,17 @@ export default { parse, stringify };
                   name: 'Mock M4',
                   contextWindow: 128000,
                   maxTokens: 16384,
+                  input: ['text', 'image'],
                   reasoningEfforts: { low: {}, high: {}, max: {} },
                   defaultEffort: 'high',
+                },
+                {
+                  id: 'mock-m5-mini',
+                  name: 'Mock M5 Mini',
+                  contextWindow: 256000,
+                  maxTokens: 16384,
+                  input: ['text'],
+                  reasoningEfforts: false,
                 },
               ],
             },
@@ -416,7 +436,7 @@ describe('v0.5.0 lib/runs.mjs unit tests', () => {
 });
 
 describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integration tests', () => {
-  test('4. tools/list keeps 2 model-visible tools, hides 4 new app-only run tools, sets hideFloatingComposer', async () => {
+  test('4. tools/list keeps 2 model-visible tools, hides all app-only session/run tools, sets hideFloatingComposer', async () => {
     const tmp = createTempDir();
     const env = createMockDshEnv(tmp);
     const client = startBridgeClient(env);
@@ -436,7 +456,19 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
         .sort();
       assert.deepEqual(modelVisible, ['dsh_list_models', 'dsh_run']);
 
-      for (const appToolName of ['dsh_runs_list', 'dsh_run_events', 'dsh_session_continue', 'dsh_run_cancel']) {
+      for (const appToolName of [
+        'dsh_runs_list',
+        'dsh_run_events',
+        'dsh_sessions_list',
+        'dsh_session_timeline',
+        'dsh_session_start',
+        'dsh_session_continue',
+        'dsh_session_archive',
+        'dsh_session_delete',
+        'dsh_workspace_files',
+        'dsh_attachment_stage',
+        'dsh_run_cancel',
+      ]) {
         const tool = allTools.find((t) => t.name === appToolName);
         assert.ok(tool, `missing app-only tool ${appToolName}`);
         assert.deepEqual(tool._meta?.ui?.visibility, ['app']);
@@ -448,7 +480,13 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
 
       const viewRes = await client.request('tools/call', { name: 'dsh_settings_view', arguments: {} });
       assert.equal(viewRes.result.isError, undefined);
-      assert.equal(typeof viewRes.result.structuredContent.serverPid, 'number');
+      const viewSc = viewRes.result.structuredContent;
+      assert.equal(typeof viewSc.serverPid, 'number');
+      assert.equal(typeof viewSc.defaultCwd, 'string');
+      const mockProv = viewSc.providers.find((p) => p.id === 'mock-gw');
+      const m4 = mockProv?.models?.find((m) => m.id === 'mock-m4');
+      assert.equal(m4?.contextWindow, 128000);
+      assert.deepEqual(m4?.input, ['text', 'image']);
     } finally {
       await client.close();
       cleanupTempDir(tmp);
@@ -552,13 +590,13 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
       const initialSc = initial.result.structuredContent;
       assert.ok(initialSc.session_id);
 
-      // Reject danger-full-access from panel
+      // Reject unknown permission_mode from panel
       const deniedPerm = await client.request('tools/call', {
         name: 'dsh_session_continue',
         arguments: {
           session_id: initialSc.session_id,
           prompt: 'bad perm',
-          permission_mode: 'danger-full-access',
+          permission_mode: 'invalid-mode',
         },
       });
       assert.equal(deniedPerm.result.isError, true);
@@ -701,7 +739,7 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
     }
   });
 
-  test('8. bundled ui/settings.html has valid ES module syntax and v0.5.0 markers', () => {
+  test('8. bundled ui/settings.html has valid ES module syntax and v0.5.0 session chat markers', () => {
     const html = readFileSync(UI_BUNDLE_PATH, 'utf8');
     assert.ok(!html.includes('/*__INLINE_CSS__*/'));
     assert.ok(!html.includes('/*__INLINE_JS__*/'));
@@ -712,8 +750,430 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
       encoding: 'utf8',
     });
     assert.equal(chk.status, 0, chk.stderr || 'module syntax check failed');
-    for (const marker of ['dsh_runs_list', 'dsh_run_events', 'dsh_session_continue', 'dsh_run_cancel', 'updateModelContext']) {
+    for (const marker of [
+      'dsh_sessions_list',
+      'dsh_session_timeline',
+      'dsh_session_start',
+      'dsh_session_continue',
+      'dsh_session_archive',
+      'dsh_session_delete',
+      'dsh_workspace_files',
+      'dsh_attachment_stage',
+      'dsh_run_cancel',
+      'updateModelContext',
+      'delete-session-dialog',
+      'ctx-ring-arc',
+    ]) {
       assert.ok(html.includes(marker), `missing marker ${marker} in ui/settings.html`);
     }
+  });
+});
+
+describe('v0.5.0 persistent sessions, archive/delete, context occupancy, and dual-track attachments', () => {
+  test('9. SessionStore aggregates turns, promotes pending keys, heals stale running turns, and computes context occupancy', () => {
+    const tmp = createTempDir('agy-dsh-sess-unit-');
+    try {
+      const storePath = path.join(tmp, 'agy-bridge-sessions.json');
+      const store = new SessionStore({ dshHome: tmp, filePath: storePath, maxPersistedSessions: 3 });
+
+      assert.equal(computeContextOccupancy({ inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 150, outputTokens: 500 }), 2150);
+
+      const started = store.startTurn({
+        runKey: 'run_a1',
+        source: 'panel',
+        cwd: tmp,
+        provider: 'mock-gw',
+        model: 'mock-m4',
+        reasoningEffort: 'high',
+        permissionMode: 'read-only',
+        contextWindow: 128000,
+        task: 'hello world',
+      });
+      assert.equal(started.session.sessionKey, 'pending:run_a1');
+
+      // Promote pending key when DSH emits session event
+      store.recordEvent('run_a1', { seq: 2, ts: Date.now(), type: 'session', sessionId: 'session-promoted-01', cwd: tmp });
+      assert.equal(store.resolveSessionKey('pending:run_a1'), 'session-promoted-01');
+      assert.equal(store.getSession('pending:run_a1')?.sessionId, 'session-promoted-01');
+
+      store.recordEvent('run_a1', {
+        seq: 3,
+        ts: Date.now(),
+        type: 'status',
+        phase: 'step_end',
+        step: 1,
+        usage: { inputTokens: 1500, outputTokens: 200, cacheReadTokens: 500 },
+      });
+      assert.equal(store.getSession('session-promoted-01').lastContextTokens, 2000);
+
+      // Leave run_a1 running and simulate unclean restart by constructing a new SessionStore from disk
+      store.flushSync();
+      const reloaded = new SessionStore({ dshHome: tmp, filePath: storePath });
+      const healed = reloaded.getSession('session-promoted-01');
+      assert.ok(healed);
+      assert.equal(healed.lastStatus, 'failed');
+      assert.equal(healed.turns[0].status, 'failed');
+      assert.equal(healed.turns[0].terminationReason, 'interrupted');
+      assert.equal(healed.lastContextTokens, 2000);
+    } finally {
+      cleanupTempDir(tmp);
+    }
+  });
+
+  test('10. lib/attachments.mjs searches workspace files, stages local files safely, and blocks path traversal', () => {
+    const tmp = createTempDir('agy-dsh-att-unit-');
+    try {
+      const dshHome = path.join(tmp, 'dsh-home');
+      const ws = path.join(tmp, 'ws');
+      mkdirSync(path.join(ws, 'src'), { recursive: true });
+      mkdirSync(path.join(ws, 'node_modules', 'pkg'), { recursive: true });
+      writeFileSync(path.join(ws, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+      writeFileSync(path.join(ws, 'src', 'hero.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      writeFileSync(path.join(ws, 'node_modules', 'pkg', 'ignored.js'), 'ignored', 'utf8');
+      const outside = path.join(tmp, 'secret.txt');
+      writeFileSync(outside, 'secret', 'utf8');
+
+      const found = listWorkspaceFiles({ cwd: ws, query: 'src' });
+      assert.equal(found.files.length, 2);
+      assert.ok(found.files.some((f) => f.relPath === 'src/hero.png' && f.isImage === true));
+      assert.ok(!found.files.some((f) => f.relPath.includes('node_modules')));
+
+      const staged = stageAttachment({
+        dshHome,
+        sessionKey: 'session-att-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        base64: Buffer.from('fake-png-bytes').toString('base64'),
+      });
+      assert.equal(staged.kind, 'staged');
+      assert.equal(staged.isImage, true);
+      assert.ok(staged.path.includes('attachments'));
+
+      const formatted = validateAndFormatAttachments({
+        attachments: [
+          { kind: 'workspace', relPath: 'src/index.ts' },
+          { kind: 'staged', name: staged.name, path: staged.path, isImage: true },
+        ],
+        cwd: ws,
+        dshHome,
+      });
+      assert.equal(formatted.validated.length, 2);
+      assert.match(formatted.promptPrefix, /src\/index\.ts/);
+      assert.match(formatted.promptPrefix, /read_image/);
+
+      // Reject workspace escape
+      assert.throws(() =>
+        validateAndFormatAttachments({
+          attachments: [{ kind: 'workspace', relPath: '../secret.txt' }],
+          cwd: ws,
+          dshHome,
+        })
+      );
+      // Reject staged escape
+      assert.throws(() =>
+        validateAndFormatAttachments({
+          attachments: [{ kind: 'staged', name: 'secret.txt', path: outside }],
+          cwd: ws,
+          dshHome,
+        })
+      );
+
+      // Safe disk session deletion blocks traversal IDs
+      assert.equal(deleteDshDiskSession(dshHome, '../escape').deleted, false);
+    } finally {
+      cleanupTempDir(tmp);
+    }
+  });
+
+  test('11. multi-turn sessions aggregate by session_id, compute real context occupancy, and survive bridge restart', async () => {
+    const tmp = createTempDir('agy-dsh-persist-');
+    const env = createMockDshEnv(tmp);
+    let client = startBridgeClient(env);
+    let sessionId;
+    try {
+      await client.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+
+      // Turn 1 via agent dsh_run
+      const r1 = await client.request('tools/call', {
+        name: 'dsh_run',
+        arguments: { task: '[RICH_STREAM] first turn check', cwd: env.workDir, model: 'mock-gw/mock-m4' },
+      });
+      assert.equal(r1.result.isError, undefined);
+      sessionId = r1.result.structuredContent.session_id;
+
+      // Turn 2 via sidebar dsh_session_continue
+      const r2 = await client.request('tools/call', {
+        name: 'dsh_session_continue',
+        arguments: { session_id: sessionId, prompt: 'second turn follow-up' },
+      });
+      assert.equal(r2.result.isError, undefined);
+
+      // Wait for turn 2 completion
+      let sess = null;
+      for (let i = 0; i < 30; i += 1) {
+        await sleep(80);
+        const list = await client.request('tools/call', { name: 'dsh_sessions_list', arguments: {} });
+        sess = list.result.structuredContent.sessions.find((s) => s.sessionId === sessionId);
+        if (sess && sess.turnCount === 2 && sess.status === 'completed') break;
+      }
+      assert.ok(sess, 'session missing');
+      assert.equal(sess.turnCount, 2);
+      assert.equal(sess.contextWindow, 128000);
+      assert.equal(sess.lastContextTokens, 2000); // 1200 input + 800 cacheRead from turn 1 step_end
+    } finally {
+      await client.close();
+    }
+
+    // Restart bridge process on the SAME dshHome and confirm session + 2 turns survived!
+    client = startBridgeClient(env);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't2', version: '1' } });
+      const list = await client.request('tools/call', { name: 'dsh_sessions_list', arguments: {} });
+      assert.equal(list.result.structuredContent.sessions.length, 1);
+      const survived = list.result.structuredContent.sessions[0];
+      assert.equal(survived.sessionId, sessionId);
+      assert.equal(survived.turnCount, 2);
+      assert.equal(survived.lastContextTokens, 2000);
+
+      const tl = await client.request('tools/call', {
+        name: 'dsh_session_timeline',
+        arguments: { sessionKey: sessionId },
+      });
+      assert.equal(tl.result.isError, undefined);
+      assert.equal(tl.result.structuredContent.mode, 'full');
+      assert.equal(tl.result.structuredContent.turns.length, 2);
+      assert.match(tl.result.structuredContent.turns[1].answer, /OK:second turn follow-up/);
+    } finally {
+      await client.close();
+      cleanupTempDir(tmp);
+    }
+  });
+
+  test('12. archive/unarchive, bridge-only delete vs optional disk session delete, and running-session delete guard', async () => {
+    const tmp = createTempDir('agy-dsh-del-');
+    const env = createMockDshEnv(tmp);
+    const client = startBridgeClient(env);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+
+      const r1 = await client.request('tools/call', {
+        name: 'dsh_run',
+        arguments: { task: 'session one', cwd: env.workDir, model: 'mock-gw/mock-m4' },
+      });
+      const sid1 = r1.result.structuredContent.session_id;
+      const r2 = await client.request('tools/call', {
+        name: 'dsh_run',
+        arguments: { task: 'session two', cwd: env.workDir, model: 'mock-gw/mock-m4' },
+      });
+      const sid2 = r2.result.structuredContent.session_id;
+
+      // Create simulated ~/.dsh/sessions/--ws--/<sid> folders on disk
+      const wsBucket = path.join(env.dshHome, 'sessions', '--mock-ws--');
+      const disk1 = path.join(wsBucket, sid1);
+      const disk2 = path.join(wsBucket, sid2);
+      const untouchedDisk = path.join(wsBucket, 'session-untouched-other');
+      mkdirSync(disk1, { recursive: true });
+      mkdirSync(disk2, { recursive: true });
+      mkdirSync(untouchedDisk, { recursive: true });
+      writeFileSync(path.join(disk1, 'session.v4.jsonl.zstd'), 'stub1');
+      writeFileSync(path.join(disk2, 'session.v4.jsonl.zstd'), 'stub2');
+      writeFileSync(path.join(untouchedDisk, 'session.v4.jsonl.zstd'), 'keep');
+
+      // Archive sid1
+      const archRes = await client.request('tools/call', {
+        name: 'dsh_session_archive',
+        arguments: { sessionKey: sid1, archived: true },
+      });
+      assert.equal(archRes.result.isError, undefined);
+      assert.equal(archRes.result.structuredContent.session.archived, true);
+
+      let list = await client.request('tools/call', { name: 'dsh_sessions_list', arguments: { includeArchived: true } });
+      assert.equal(list.result.structuredContent.activeSessionsCount, 1);
+      assert.equal(list.result.structuredContent.archivedSessionsCount, 1);
+
+      // Unarchive sid1
+      await client.request('tools/call', {
+        name: 'dsh_session_archive',
+        arguments: { sessionKey: sid1, archived: false },
+      });
+
+      // Delete sid1 bridge-only (default deleteDiskSession: false) -> disk1 MUST remain!
+      const del1 = await client.request('tools/call', {
+        name: 'dsh_session_delete',
+        arguments: { sessionKey: sid1, deleteDiskSession: false },
+      });
+      assert.equal(del1.result.isError, undefined);
+      assert.equal(del1.result.structuredContent.deletedDiskSession, false);
+      assert.ok(readFileSync(path.join(disk1, 'session.v4.jsonl.zstd'), 'utf8') === 'stub1');
+
+      // Delete sid2 WITH deleteDiskSession: true -> disk2 removed, untouchedDisk still intact!
+      const del2 = await client.request('tools/call', {
+        name: 'dsh_session_delete',
+        arguments: { sessionKey: sid2, deleteDiskSession: true },
+      });
+      assert.equal(del2.result.isError, undefined);
+      assert.equal(del2.result.structuredContent.deletedDiskSession, true);
+      assert.throws(() => readFileSync(path.join(disk2, 'session.v4.jsonl.zstd')));
+      assert.equal(readFileSync(path.join(untouchedDisk, 'session.v4.jsonl.zstd'), 'utf8'), 'keep');
+
+      // Start a running session and confirm deleting it while running is refused
+      const startRunning = await client.request('tools/call', {
+        name: 'dsh_session_start',
+        arguments: { prompt: '[HOLD_OPEN] block delete', cwd: env.workDir },
+      });
+      const runningKey = startRunning.result.structuredContent.sessionKey;
+      const runningRunKey = startRunning.result.structuredContent.runKey;
+      const refuseDel = await client.request('tools/call', {
+        name: 'dsh_session_delete',
+        arguments: { sessionKey: runningKey },
+      });
+      assert.equal(refuseDel.result.isError, true);
+      assert.match(refuseDel.result.content[0].text, /Cannot delete a running session/);
+
+      // Clean up running child
+      await client.request('tools/call', { name: 'dsh_run_cancel', arguments: { runKey: runningRunKey } });
+      await sleep(250);
+    } finally {
+      await client.close();
+      cleanupTempDir(tmp);
+    }
+  });
+
+  test('13. sidebar dsh_session_start, dual-track attachments, mid-session model switch, and 4-mode permission inheritance', async () => {
+    const tmp = createTempDir('agy-dsh-composer-');
+    const env = createMockDshEnv(tmp);
+    mkdirSync(path.join(env.workDir, 'docs'), { recursive: true });
+    writeFileSync(path.join(env.workDir, 'docs', 'spec.md'), '# Spec\n', 'utf8');
+
+    const client = startBridgeClient(env);
+    try {
+      await client.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+
+      // 1) Workspace file search
+      const wsRes = await client.request('tools/call', {
+        name: 'dsh_workspace_files',
+        arguments: { cwd: env.workDir, query: 'spec' },
+      });
+      assert.equal(wsRes.result.isError, undefined);
+      assert.equal(wsRes.result.structuredContent.files.length, 1);
+      assert.equal(wsRes.result.structuredContent.files[0].relPath, 'docs/spec.md');
+
+      // 2) Stage local screenshot
+      const stageRes = await client.request('tools/call', {
+        name: 'dsh_attachment_stage',
+        arguments: {
+          sessionKey: 'draft',
+          name: 'ui-bug.png',
+          mimeType: 'image/png',
+          base64: Buffer.from('png-stub-data').toString('base64'),
+        },
+      });
+      assert.equal(stageRes.result.isError, undefined);
+      const stagedAtt = stageRes.result.structuredContent;
+
+      // 3) Start new session directly from sidebar with workspace-write + both attachments
+      const startRes = await client.request('tools/call', {
+        name: 'dsh_session_start',
+        arguments: {
+          prompt: 'Please check the spec and screenshot',
+          cwd: env.workDir,
+          model: 'mock-gw/mock-m4',
+          reasoning_effort: 'high',
+          permission_mode: 'workspace-write',
+          attachments: [
+            { kind: 'workspace', relPath: 'docs/spec.md' },
+            { kind: 'staged', name: stagedAtt.name, path: stagedAtt.path, isImage: true },
+          ],
+        },
+      });
+      assert.equal(startRes.result.isError, undefined);
+      const pendingKey = startRes.result.structuredContent.sessionKey;
+
+      // Poll timeline via pendingKey until promoted & completed
+      let tlSc = null;
+      for (let i = 0; i < 30; i += 1) {
+        await sleep(80);
+        const tl = await client.request('tools/call', {
+          name: 'dsh_session_timeline',
+          arguments: { sessionKey: pendingKey },
+        });
+        tlSc = tl.result.structuredContent;
+        if (tlSc.session.status === 'completed' && tlSc.session.sessionId) break;
+      }
+      assert.ok(tlSc && tlSc.session.sessionId);
+      assert.equal(tlSc.session.permissionMode, 'workspace-write');
+      assert.equal(tlSc.turns[0].prompt, 'Please check the spec and screenshot');
+      assert.equal(tlSc.turns[0].attachments.length, 2);
+      // Verify the actual stdin task received the attached file references
+      assert.match(tlSc.turns[0].answer, /docs\/spec\.md/);
+      assert.match(tlSc.turns[0].answer, /read_image/);
+
+      // 4) Switch model mid-session (to mock-m5-mini which has reasoningEfforts: false!) AND switch to danger-full-access
+      const sid = tlSc.session.sessionId;
+      const cont1 = await client.request('tools/call', {
+        name: 'dsh_session_continue',
+        arguments: {
+          sessionKey: sid,
+          prompt: 'switch model and full access',
+          model: 'mock-gw/mock-m5-mini',
+          permission_mode: 'danger-full-access',
+        },
+      });
+      assert.equal(cont1.result.isError, undefined);
+      assert.equal(cont1.result.structuredContent.run.model, 'mock-m5-mini');
+      assert.equal(cont1.result.structuredContent.run.reasoningEffort, null);
+      assert.equal(cont1.result.structuredContent.run.permissionMode, 'danger-full-access');
+
+      // Wait for turn 2 to complete
+      for (let i = 0; i < 30; i += 1) {
+        await sleep(80);
+        const tl = await client.request('tools/call', {
+          name: 'dsh_session_timeline',
+          arguments: { sessionKey: sid },
+        });
+        if (tl.result.structuredContent.session.status === 'completed' && tl.result.structuredContent.turns.length === 2) break;
+      }
+
+      // 5) Next follow-up omitting model & permission_mode inherits BOTH mock-m5-mini and danger-full-access!
+      const cont2 = await client.request('tools/call', {
+        name: 'dsh_session_continue',
+        arguments: {
+          sessionKey: sid,
+          prompt: 'inherit model and permission',
+        },
+      });
+      assert.equal(cont2.result.isError, undefined);
+      assert.equal(cont2.result.structuredContent.run.model, 'mock-m5-mini');
+      assert.equal(cont2.result.structuredContent.run.permissionMode, 'danger-full-access');
+      await sleep(250);
+    } finally {
+      await client.close();
+      cleanupTempDir(tmp);
+    }
+  });
+
+  test('14. extractContextWindow handles object context_window, context_length, limit.context, and numeric fallback', () => {
+    // WorkBuddy gateway style: context_window is an object while context_length & limit.context are ints
+    assert.equal(
+      extractContextWindow({
+        context_length: 960000,
+        context_window: { default: 300000, supported: [300000, 600000, 960000] },
+        limit: { context: 960000, output: 64000 },
+      }),
+      960000
+    );
+    // Object context_window only (no context_length)
+    assert.equal(
+      extractContextWindow({
+        context_window: { default: 300000, supported: [300000, 600000, 1000000] },
+      }),
+      1000000
+    );
+    // Plain numeric context_window
+    assert.equal(extractContextWindow({ context_window: 200000 }), 200000);
+    // Reject fractional values rounding to 0 and unsafe integers > MAX_SAFE_INTEGER
+    assert.equal(extractContextWindow({ context_window: 0.4, context_length: 1e20 }, 128000), 128000);
+    // Missing -> fallback
+    assert.equal(extractContextWindow({}, 128000), 128000);
   });
 });

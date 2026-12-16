@@ -18,11 +18,12 @@
   - **天然向后兼容**：其他不支持 `tools.<name>.background` 的标准 MCP 客户端会自动按普通同步方式调用 `dsh_run`。
 - **长任务护栏（超时、双看门狗、并发与防重）**：
   - 内置可配置总超时（默认 `1800` 秒、常规范围 `10`–`3600` 秒、高级上限 `7200` 秒）、启动看门狗（`180` 秒）与空闲看门狗（默认 `1200` 秒，`xhigh`/`max` 思考深度自动抬高至 `1800` 秒），以及全局并发上限、进程内 `per-session` 锁与新会话重复提交拦截。
-- **Antigravity 侧边栏实时会话流、轻追问与设置面板（MCP App，v0.5.0）**：
-  - 安装为标准 Antigravity 插件（`agy-dsh-bridge`），在**左侧边栏**和**右侧面板 `+` 菜单**提供 **DSH Bridge** 入口（右侧栏开启 `hideFloatingComposer: true`，避免底部浮动输入框遮挡追问栏）。
-  - **会话监视与零 AGY 额度轻追问（「会话」页）**：进程内事件总线保留最近 `10` 次运行（每次运行有界环形缓冲 `2000` 条事件 / `2 MB`），展示主代理与面板发起的全部任务；点进即可查看按步骤更新的时间线（默认折叠 `thinking`、带参数与结果预览的工具卡片、安全 Markdown 渲染正文、每步 token 用量与静默时长），支持一键停止、复制 `session_id`、直接在面板里续聊同一 DSH 会话（fire-and-forget 解耦执行，切面板/重载不会误杀 DSH，**0 AGY token 消耗**），以及点击 **带回主对话** 将摘要与 `session_id` 挂为上下文 pill（在 `global` 视图自动降级为复制摘要，绝不自动唤醒烧钱）。
+- **Antigravity 侧边栏持久化会话列表、流式聊天与设置面板（MCP App，v0.5.0）**：
+  - 安装为标准 Antigravity 插件（`agy-dsh-bridge`），在**左侧边栏**和**右侧面板 `+` 菜单**提供 **DSH Bridge** 入口（右侧栏开启 `hideFloatingComposer: true`，避免底部浮动输入框遮挡聊天栏）。
+  - **两级会话列表与零 AGY 额度聊天（「会话」页）**：按 `session_id` 将多轮运行聚合为统一会话并轻量持久化至 `~/.dsh/agy-bridge-sessions.json`（重启 Antigravity 不丢记录），支持「活跃 / 已归档」筛选、**`+ 新会话`**、以及每条会话右侧 `⋯` 菜单的复制 `session_id`、归档/恢复与删除（删除确认弹窗默认仅移除桥接器索引，可选勾选同时清理 `~/.dsh/sessions/` 原始目录）。
+  - **全高流式聊天视图与吸底工具栏**：点进会话可连续查看多轮对话（默认折叠 `thinking`、带参数与结果预览的工具卡片、安全 Markdown 回复、静默时长与手动上滑浮出的 `↓ 回到底部` 按钮）。每条 DSH 回复支持独立勾选，选好关键回复后一键 **带回已选 (N)** 挂为主对话上下文 pill（总上限 `16,000` 字，发送前 0 token，在 `global` 视图自动降级复制）。底部工具栏支持本会话**模型 & 思考深度**切换、四档**权限切换与沿用**、基于 DSH 真实请求压力计算的 **SVG 上下文占用圆环**，以及**双轨附件选取**（搜索引用工作区文件 + 选择本机文件/`Ctrl+V` 粘贴截图暂存，由 DSH `read` / `read_image` 读取）。
   - **可视化设置（「设置」页）**：可直接查看 DSH 运行环境与宿主后台模式状态、选择首选模型渠道、调整默认超时（`10`–`3600` 秒）和默认权限级别、开关内置 Office / `dsh-free-search`，并用**勾选框**选择要从 DSH 同步哪些 MCP 插件，无需手改 JSON 或环境变量。
-  - 所有界面工具（`dsh_settings_*`、`dsh_runs_list`、`dsh_run_events`、`dsh_session_continue`、`dsh_run_cancel`）均通过 `_meta.ui.visibility: ["app"]` 对 AI 模型隐藏，AI 对话侧仍然只看到 `dsh_list_models` 和 `dsh_run`。
+  - 所有界面工具（`dsh_settings_*`、`dsh_sessions_*`、`dsh_session_*`、`dsh_runs_list`、`dsh_run_events`、`dsh_run_cancel`、`dsh_workspace_files`、`dsh_attachment_stage`）均通过 `_meta.ui.visibility: ["app"]` 对 AI 模型隐藏，AI 对话侧仍然只看到 `dsh_list_models` 和 `dsh_run`。
 - **多渠道通用 & 官方直连兼容**：
   - 即使只配置了官方 `deepseek-official`（没有自建网关）也可开箱即用。
   - `dsh_run` 同时兼容 `渠道名/模型名`（如 `deepseek-official/deepseek-flash`）与裸 `模型名` 写法。
@@ -89,13 +90,16 @@ node install.mjs
 
 在 Antigravity **左侧边栏**或**右侧面板 `+` 菜单**点击 **DSH Bridge**，顶部可在 **会话** 与 **设置** 两个视图间切换：
 
-#### 1. 会话监视与轻追问（v0.5.0）
-- **实时运行列表**：统一列出当前桥接进程内最近 `10` 次运行（含主代理 `dsh_run` 与面板追问发起的任务），显示状态、来源、模型、轮次、工具调用数、总耗时与桥接进程 `PID`；面板可见时每 `1` 秒增量轮询，不可见时降频至每 `5` 秒。
-- **步骤时间线**：点进任一运行可按步骤查看脱敏后的实时事件流——默认折叠的 `thinking` 思考块、带入参与结果预览的工具卡片、安全 Markdown 渲染的回复正文以及每步 token `usage`。因 DSH `--json` 仅在步骤提交点（commit point）输出，深度思考期间会如实显示「思考中 · 已静默 Ns」（非逐字打字机）。
-- **零 AGY 额度轻追问与停止**：
-  - 运行中可随时点击 **停止** 终止整棵 DSH 子进程树。
-  - 已有 `session_id` 的运行可直接在底部输入框追问：提交通过 `dsh_session_continue` 以 **fire-and-forget** 方式在服务端独立执行（切换面板或重载不会误杀正在跑的 DSH），沿用原 `cwd`、模型与思考深度，默认 `read-only` 权限，复用同一套全局并发上限与 `per-session` 锁（该会话运行中自动禁用输入），全程 **不消耗任何 AGY token**。
-- **带回主对话与复制 `session_id`**：支持一键复制 `session_id`；在右侧面板（`aux_pane`）提供 **带回主对话** 按钮，通过 `updateModelContext` 把精简摘要与 `session_id` 挂到主对话输入框的上下文 pill 中（发送前零 token，绝不自动唤醒主代理）；在无所属对话的左侧全页（`global`）入口自动降级为复制摘要。
+#### 1. 会话列表与流式聊天（v0.5.0）
+- **持久化多轮会话列表**：按 `session_id` 将主代理 `dsh_run` 与面板追问聚合为统一会话并持久化至 `~/.dsh/agy-bridge-sessions.json`（最多保留 50 条，重启不丢失）；支持「活跃 / 已归档」切换、顶部 **`+ 新会话`** 直接发起零 AGY token 对话，以及每条会话右侧 `⋯` 菜单的复制 `session_id`、归档/取消归档与删除（删除确认框默认仅删桥接器索引与暂存附件，可选勾选同时清理 `~/.dsh/sessions/` 原始目录；运行中会话需先停止再删）。
+- **全高流式聊天视图**：点进任一会话即可连续查看多轮完整时间线——默认折叠的 `thinking` 思考块、带入参与结果预览的工具卡片、安全 Markdown 渲染的回复正文以及每步 token `usage`。默认智能吸底，手动上翻时右下角浮出 `↓ 回到底部` 按钮；深度思考静默期间如实提示「思考中 · 已静默 Ns」。
+- **零 AGY 额度多轮对话与吸底工具栏**：
+  - 提交采用 **fire-and-forget** 解耦执行（切换面板或重载不会误杀 DSH），复用同一套全局并发上限与 `per-session` 锁，支持随时点击 **停止** 终止整棵 DSH 子进程树，全程 **0 AGY token 消耗**。
+  - **模型 & 思考深度切换**：在输入框下方随时为本会话下一轮切换模型与 `reasoning_effort`（不改动全局默认设置）。
+  - **四档权限切换与沿用**：支持 `read-only` / `workspace-write` / `auto` / `danger-full-access`（高危权限醒目警示），续聊自动沿用该会话上次权限级别。
+  - **真实上下文占用圆环**：按 DSH 最近一步请求上下文压力 `(inputTokens + cacheReadTokens + cacheWriteTokens) / contextWindow` 实时渲染 SVG 圆环，点击可看占用占比与会话累计消耗。
+  - **双轨附件选取（`+` 与 `Ctrl+V`）**：支持搜索勾选当前工作区文件（零拷贝引用路径），也支持选择本机文件或直接 `Ctrl+V` 粘贴截图（单文件 ≤ `4 MiB`，暂存至 `~/.dsh/.agy-bridge-tmp/attachments/`，`0o600` 权限，交由 DSH `read` / `read_image` 读取）。
+- **纯多选「带回主对话」**：每条 DSH 回复带独立「勾选带回」复选框，挑选 1~N 条关键回复后点击顶部 **带回已选 (N)** 即可通过 `updateModelContext` 挂到主对话输入框 pill（总上限 `16,000` 字，始终附带 `session_id` 与 `cwd`，发送前 0 token；在 `global` 视图自动降级为复制）。
 
 #### 2. 可视化设置
 - **运行环境与后台模式状态**：展示 DSH 安装探测结果、宿主 `mcp_config.json` 超时配置（如 `timeoutSeconds: -1` 不限时长）与原生后台模式（`tools.dsh_run.background: "always"`）生效状态；当宿主省略 `timeoutSeconds`（默认 `180` 秒）或配置了小于桥接器默认超时 `+ 60` 秒余量的正数时，会提示未对齐告警。
@@ -181,6 +185,7 @@ node install.mjs
 | `DSH_BRIDGE_OFFICE` | `true` | 设为 `0` 或 `false` 可关闭内置 Office 套件挂载 |
 | `DSH_BRIDGE_FREE_SEARCH` | `true` | 设为 `0` 或 `false` 可关闭 `dsh-free-search` 挂载 |
 | `DSH_BRIDGE_SETTINGS` | `~/.dsh/agy-bridge.json` | 自定义 UI 设置 JSON 文件路径 |
+| `DSH_BRIDGE_SESSIONS_FILE` | `~/.dsh/agy-bridge-sessions.json` | 自定义侧边栏持久化会话索引 JSON 文件路径 |
 | `DSH_BRIDGE_MCP_NAME` | `agy-dsh-bridge_dsh-bridge`（插件）/ `dsh-bridge`（独立） | 启动与设置面板用于核对宿主超时配置（含 `-1` 与后台模式）的服务名 |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | 覆盖 Antigravity 配置目录路径 |
 
@@ -223,7 +228,7 @@ node install.mjs
 
 ### 离线单元测试（零 LLM 额度消耗）
 
-验证超时/双看门狗、并发与防重护栏、临时补丁隔离与早删、输出脱敏、pidfile 清扫、安装器迁移，以及 v0.5.0 事件总线、有界环形缓冲、限流进度流与面板解耦续聊/取消逻辑：
+验证超时/双看门狗、并发与防重护栏、临时补丁隔离与早删、输出脱敏、pidfile 清扫、安装器迁移，以及 v0.5.0 事件总线、持久化多轮会话聚合、归档/删除护栏、上下文占用计算、模型与四档权限覆盖、双轨附件安全校验与 UI 包完整性：
 
 ```bash
 npm test

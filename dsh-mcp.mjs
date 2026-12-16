@@ -31,6 +31,12 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  cleanupStaleStagedAttachments,
+  listWorkspaceFiles,
+  stageAttachment,
+  validateAndFormatAttachments,
+} from './lib/attachments.mjs';
+import {
   cleanupStaleTempPatches,
   clearModelCache,
   collectCatalogSecrets,
@@ -56,6 +62,10 @@ import {
   RunRegistry,
   createProgressCoalescer,
 } from './lib/runs.mjs';
+import {
+  MAX_PERSISTED_SESSIONS,
+  SessionStore,
+} from './lib/sessions.mjs';
 import {
   DEFAULT_TIMEOUT,
   HARD_MAX_TIMEOUT,
@@ -294,12 +304,175 @@ function buildToolsList() {
         type: 'object',
         properties: {
           session_id: { type: 'string' },
+          sessionKey: { type: 'string' },
           prompt: { type: 'string' },
           runKey: { type: 'string' },
           cwd: { type: 'string' },
-          permission_mode: { type: 'string', enum: ['read-only', 'workspace-write', 'auto'] },
+          model: { type: 'string' },
+          reasoning_effort: { type: 'string', enum: LEVEL_ORDER_CONST },
+          permission_mode: { type: 'string', enum: PERMISSION_MODES },
+          attachments: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: ['workspace', 'staged'] },
+                name: { type: 'string' },
+                relPath: { type: 'string' },
+                path: { type: 'string' },
+                isImage: { type: 'boolean' },
+              },
+              required: ['kind'],
+              additionalProperties: true,
+            },
+          },
         },
-        required: ['session_id', 'prompt'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_session_start',
+      description: 'Start a new fire-and-forget DSH session directly from the UI panel (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string' },
+          cwd: { type: 'string' },
+          model: { type: 'string' },
+          reasoning_effort: { type: 'string', enum: LEVEL_ORDER_CONST },
+          permission_mode: { type: 'string', enum: PERMISSION_MODES },
+          attachments: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: ['workspace', 'staged'] },
+                name: { type: 'string' },
+                relPath: { type: 'string' },
+                path: { type: 'string' },
+                isImage: { type: 'boolean' },
+              },
+              required: ['kind'],
+              additionalProperties: true,
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_sessions_list',
+      description: 'List persistent multi-turn DSH sessions tracked by this bridge (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          includeArchived: { type: 'boolean' },
+          archivedOnly: { type: 'boolean' },
+          limit: { type: 'number', minimum: 1, maximum: MAX_PERSISTED_SESSIONS },
+        },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_session_timeline',
+      description: 'Fetch multi-turn timeline and incremental active events for a bridge session (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionKey: { type: 'string' },
+          cursorRunKey: { type: 'string' },
+          cursorSeq: { type: 'number', minimum: 0 },
+        },
+        required: ['sessionKey'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_session_archive',
+      description: 'Archive or unarchive a bridge session in the sidebar list (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionKey: { type: 'string' },
+          archived: { type: 'boolean' },
+        },
+        required: ['sessionKey', 'archived'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_session_delete',
+      description: 'Delete a non-running session from the bridge store and optionally its ~/.dsh/sessions directory (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionKey: { type: 'string' },
+          deleteDiskSession: { type: 'boolean' },
+        },
+        required: ['sessionKey'],
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_workspace_files',
+      description: 'Search and list workspace files under cwd for chat attachment picking (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cwd: { type: 'string' },
+          query: { type: 'string' },
+          limit: { type: 'number', minimum: 1, maximum: 100 },
+        },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    {
+      name: 'dsh_attachment_stage',
+      description: 'Stage a bounded local file or pasted image into the bridge temp directory for DSH read/read_image (UI only).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionKey: { type: 'string' },
+          name: { type: 'string' },
+          mimeType: { type: 'string' },
+          base64: { type: 'string' },
+        },
+        required: ['name', 'base64'],
         additionalProperties: false,
       },
       _meta: {
@@ -343,6 +516,7 @@ const activeFingerprints = new Map(); // sha256(task.trim() + '\0' + cwd) -> run
 const liveChildPids = new Set(); // pids currently alive owned by this process
 const pendingClientRequests = new Map(); // id -> { resolve, timer }
 const runRegistry = new RunRegistry();
+const sessionStore = new SessionStore({ dshHome: DSH_HOME, log });
 let pidfileQueue = Promise.resolve();
 
 process.stdin.setEncoding('utf8');
@@ -376,6 +550,7 @@ function shutdown() {
   activeSessions.clear();
   activeFingerprints.clear();
   liveChildPids.clear();
+  sessionStore.flushIfDirty();
   removeOwnedPidfileEntriesSync(DSH_HOME, process.pid);
   process.exit(0);
 }
@@ -561,8 +736,22 @@ async function handleCall(params, requestId) {
       return handleRunsList(args);
     case 'dsh_run_events':
       return handleRunEvents(args);
+    case 'dsh_sessions_list':
+      return handleSessionsList(args);
+    case 'dsh_session_timeline':
+      return handleSessionTimeline(args);
+    case 'dsh_session_start':
+      return handleSessionStart(args);
     case 'dsh_session_continue':
       return handleSessionContinue(args);
+    case 'dsh_session_archive':
+      return handleSessionArchive(args);
+    case 'dsh_session_delete':
+      return handleSessionDelete(args);
+    case 'dsh_workspace_files':
+      return handleWorkspaceFiles(args);
+    case 'dsh_attachment_stage':
+      return handleAttachmentStage(args);
     case 'dsh_run_cancel':
       return handleRunCancel(args);
     default:
@@ -699,6 +888,8 @@ async function launchDshExecution({
   parentRunKey = null,
   requestId = null,
   progressToken = null,
+  displayPrompt = null,
+  attachments = [],
 }) {
   const settings = resolveEffectiveSettings(DSH_HOME);
   const effectiveMaxTimeout = settings.effective.effectiveMaxTimeout;
@@ -726,6 +917,12 @@ async function launchDshExecution({
     return { ok: false, response: { content: [{ type: 'text', text: err.message }], isError: true } };
   }
   catalog = resolved.catalog;
+  const resolvedProvObj = catalog.providerMap.get(resolved.provider);
+  const resolvedModelObj = resolvedProvObj?.models?.find((m) => m.id === resolved.model || m.rawId === resolved.model) || null;
+  const modelContextWindow =
+    typeof resolvedModelObj?.contextWindow === 'number' && resolvedModelObj.contextWindow > 0
+      ? resolvedModelObj.contextWindow
+      : null;
 
   const resolvedCwd = args.cwd ? path.resolve(String(args.cwd)) : await resolveDefaultCwd();
   const timeout = clampInt(args.timeout_seconds, settings.effective.defaultTimeout, MIN_TIMEOUT, effectiveMaxTimeout);
@@ -812,7 +1009,7 @@ async function launchDshExecution({
     return { ok: false, response: { content: [{ type: 'text', text }], isError: true } };
   }
 
-  // Reserve locks and register in RunRegistry synchronously before any async patch write / spawn
+  // Reserve locks and register in RunRegistry + SessionStore synchronously before any async patch write / spawn
   const startedAt = Date.now();
   const runKey = `run_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const runRecord = runRegistry.createRun({
@@ -824,10 +1021,29 @@ async function launchDshExecution({
     model: options.model,
     reasoningEffort: options.reasoningEffort ?? null,
     permissionMode: options.permissionMode,
+    contextWindow: modelContextWindow,
     sessionId: options.sessionId || null,
     task: options.task,
+    displayPrompt,
+    attachments,
     timeout,
     watchdog,
+    startedAt,
+    secrets,
+  });
+  const startedSessionTurn = sessionStore.startTurn({
+    runKey,
+    source,
+    sessionId: options.sessionId || null,
+    cwd: options.cwd,
+    provider: options.provider,
+    model: options.model,
+    reasoningEffort: options.reasoningEffort ?? null,
+    permissionMode: options.permissionMode,
+    contextWindow: modelContextWindow,
+    task: options.task,
+    displayPrompt,
+    attachments,
     startedAt,
     secrets,
   });
@@ -893,9 +1109,16 @@ async function launchDshExecution({
         runState.patchFile = patchFile;
       } catch (err) {
         const msg = `agy-dsh-bridge could not build runtime patch: ${err?.message ?? err}`;
+        const cleanMsg = sanitizeError(msg, secrets);
         runRegistry.finishRun(runKey, {
           terminationReason: 'error',
-          errorMessage: sanitizeError(msg, secrets),
+          errorMessage: cleanMsg,
+        });
+        sessionStore.finishTurn(runKey, {
+          status: 'failed',
+          terminationReason: 'error',
+          errorMessage: cleanMsg,
+          lastActivity: `failed: ${cleanMsg.slice(0, 60)}`,
         });
         return { content: [{ type: 'text', text: msg }], isError: true };
       }
@@ -927,9 +1150,16 @@ async function launchDshExecution({
           run = await runDsh(options, runState, runSummary, patchFile, progressToken, secrets, runRecord);
         } catch (err) {
           const msg = `agy-dsh-bridge could not start DSH: ${err?.message ?? err}`;
+          const cleanMsg = sanitizeError(msg, secrets);
           runRegistry.finishRun(runKey, {
             terminationReason: 'error',
-            errorMessage: sanitizeError(msg, secrets),
+            errorMessage: cleanMsg,
+          });
+          sessionStore.finishTurn(runKey, {
+            status: 'failed',
+            terminationReason: 'error',
+            errorMessage: cleanMsg,
+            lastActivity: `failed: ${cleanMsg.slice(0, 60)}`,
           });
           return { content: [{ type: 'text', text: msg }], isError: true };
         }
@@ -967,7 +1197,7 @@ async function launchDshExecution({
         ? sanitizeError(run.spawnError.message, secrets)
         : null;
 
-    runRegistry.finishRun(runKey, {
+    const finishedRec = runRegistry.finishRun(runKey, {
       terminationReason,
       exitCode: run.code ?? null,
       signal: run.signal ?? null,
@@ -976,6 +1206,17 @@ async function launchDshExecution({
       answerText: sanitizedAnswer,
       lastEventAgeSec: run.lastEventAgeSec ?? null,
       sessionId,
+    });
+    sessionStore.finishTurn(runKey, {
+      status: finishedRec?.status || (ok ? 'completed' : 'failed'),
+      terminationReason,
+      exitCode: run.code ?? null,
+      cancelReason: run.cancelReason ?? null,
+      errorMessage: errorMsg,
+      answerText: sanitizedAnswer,
+      sessionId,
+      lastActivity: finishedRec?.lastActivity || null,
+      lastContextTokens: finishedRec?.lastContextTokens ?? 0,
     });
 
     const text = formatResult(run, options, secrets, terminationReason);
@@ -1001,7 +1242,7 @@ async function launchDshExecution({
     return { content: [{ type: 'text', text }], structuredContent, isError: ok ? undefined : true };
   })();
 
-  return { ok: true, runKey, runRecord, done };
+  return { ok: true, runKey, sessionKey: startedSessionTurn.session.sessionKey, runRecord, done };
 }
 
 async function handleRun(args, requestId, progressToken) {
@@ -1046,21 +1287,150 @@ async function handleRunEvents(args) {
   };
 }
 
-async function handleSessionContinue(args) {
-  const sessionId = typeof args?.session_id === 'string' ? args.session_id.trim() : '';
-  const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
-  if (!sessionId) {
-    return { content: [{ type: 'text', text: 'Invalid arguments: session_id must be a non-empty string' }], isError: true };
+async function handleSessionsList(args) {
+  const settings = resolveEffectiveSettings(DSH_HOME);
+  const includeArchived = args?.includeArchived !== false;
+  const archivedOnly = args?.archivedOnly === true;
+  const limit = args?.limit ?? MAX_PERSISTED_SESSIONS;
+  const { sessions, activeSessionsCount, archivedSessionsCount } = sessionStore.listSummaries({
+    includeArchived,
+    archivedOnly,
+    limit,
+    runRegistry,
+  });
+  const defaultCwd = await resolveDefaultCwd();
+  return {
+    content: [
+      {
+        type: 'text',
+        text: `Tracked ${sessions.length} DSH sessions (${activeRuns.size} active runs, ${archivedSessionsCount} archived).`,
+      },
+    ],
+    structuredContent: {
+      sessions,
+      activeSessionsCount,
+      archivedSessionsCount,
+      activeCount: activeRuns.size,
+      maxConcurrent: settings.effective.maxConcurrent,
+      maxPersistedSessions: MAX_PERSISTED_SESSIONS,
+      defaultCwd,
+      serverPid: process.pid,
+    },
+  };
+}
+
+async function handleSessionTimeline(args) {
+  const sessionKey = typeof args?.sessionKey === 'string' ? args.sessionKey.trim() : '';
+  if (!sessionKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: sessionKey must be a non-empty string' }], isError: true };
   }
-  if (!prompt) {
-    return { content: [{ type: 'text', text: 'Invalid arguments: prompt must be a non-empty string' }], isError: true };
+  const cursorRunKey = typeof args?.cursorRunKey === 'string' && args.cursorRunKey.trim() ? args.cursorRunKey.trim() : null;
+  const cursorSeq = typeof args?.cursorSeq === 'number' && Number.isFinite(args.cursorSeq) ? Math.max(0, Math.trunc(args.cursorSeq)) : 0;
+  const timeline = sessionStore.getTimeline(sessionKey, { cursorRunKey, cursorSeq, runRegistry });
+  if (!timeline) {
+    return { content: [{ type: 'text', text: `Session not found: ${sessionKey}` }], isError: true };
   }
-  const requestedPerm = args?.permission_mode ? String(args.permission_mode).trim() : 'read-only';
-  if (requestedPerm === 'danger-full-access' || !['read-only', 'workspace-write', 'auto'].includes(requestedPerm)) {
+  return {
+    content: [{ type: 'text', text: `Loaded ${timeline.mode} timeline for ${timeline.session.sessionKey}.` }],
+    structuredContent: timeline,
+  };
+}
+
+async function handleSessionStart(args) {
+  const rawPrompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
+  const hasAttachments = Array.isArray(args?.attachments) && args.attachments.length > 0;
+  if (!rawPrompt && !hasAttachments) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: prompt or attachments is required' }], isError: true };
+  }
+
+  const settings = resolveEffectiveSettings(DSH_HOME);
+  const requestedPerm = args?.permission_mode
+    ? String(args.permission_mode).trim()
+    : settings.effective.defaultPermissionMode || 'read-only';
+  if (!PERMISSION_MODES.includes(requestedPerm)) {
     return {
-      content: [{ type: 'text', text: 'Panel follow-ups only allow permission_mode read-only, workspace-write, or auto.' }],
+      content: [{ type: 'text', text: `Invalid permission_mode. Allowed: ${PERMISSION_MODES.join(', ')}` }],
       isError: true,
     };
+  }
+
+  const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : await resolveDefaultCwd();
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+    return { content: [{ type: 'text', text: `cwd is not an existing directory: ${cwd}` }], isError: true };
+  }
+
+  let validatedAttachments = [];
+  let promptPrefix = '';
+  try {
+    const att = validateAndFormatAttachments({ attachments: args?.attachments, cwd, dshHome: DSH_HOME });
+    validatedAttachments = att.validated;
+    promptPrefix = att.promptPrefix;
+  } catch (err) {
+    return { content: [{ type: 'text', text: err?.message ?? String(err) }], isError: true };
+  }
+
+  const displayPrompt = rawPrompt || 'Please inspect the attached file(s).';
+  const fullTask = promptPrefix ? `${promptPrefix}${displayPrompt}` : displayPrompt;
+
+  const startArgs = {
+    task: fullTask,
+    cwd,
+    permission_mode: requestedPerm,
+    ...(typeof args?.model === 'string' && args.model.trim() ? { model: args.model.trim() } : {}),
+    ...(typeof args?.reasoning_effort === 'string' && args.reasoning_effort.trim()
+      ? { reasoning_effort: args.reasoning_effort.trim() }
+      : {}),
+  };
+
+  const launched = await launchDshExecution({
+    args: startArgs,
+    source: 'panel',
+    parentRunKey: null,
+    requestId: null,
+    progressToken: null,
+    displayPrompt,
+    attachments: validatedAttachments,
+  });
+  if (!launched.ok) return launched.response;
+
+  launched.done.catch((err) => {
+    log(`panel session start ${launched.runKey} failed unexpectedly: ${err?.message ?? err}`);
+  });
+
+  const sessionRec = sessionStore.getSession(launched.sessionKey);
+  const sessionSummary = sessionRec ? sessionStore.serializeSummary(sessionRec, { runRegistry }) : null;
+  const runSummary = runRegistry.serializeSummary(launched.runRecord);
+  return {
+    content: [{ type: 'text', text: `Started new panel session ${launched.sessionKey} (${launched.runKey}).` }],
+    structuredContent: {
+      sessionKey: launched.sessionKey,
+      runKey: launched.runKey,
+      session: sessionSummary,
+      run: runSummary,
+      serverPid: process.pid,
+    },
+  };
+}
+
+async function handleSessionContinue(args) {
+  const rawSessionKey = typeof args?.sessionKey === 'string' ? args.sessionKey.trim() : '';
+  const rawSessionId = typeof args?.session_id === 'string' ? args.session_id.trim() : '';
+  const rawPrompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
+  const hasAttachments = Array.isArray(args?.attachments) && args.attachments.length > 0;
+
+  if (!rawSessionId && !rawSessionKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: session_id or sessionKey must be a non-empty string' }], isError: true };
+  }
+  if (!rawPrompt && !hasAttachments) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: prompt must be a non-empty string' }], isError: true };
+  }
+
+  const existingSession =
+    (rawSessionKey ? sessionStore.getSession(rawSessionKey) : null) ||
+    (rawSessionId ? sessionStore.getSession(rawSessionId) : null);
+  const sessionId = existingSession?.sessionId || rawSessionId;
+  if (!sessionId) {
+    return { content: [{ type: 'text', text: 'Waiting for DSH session_id before continuing this session.' }], isError: true };
   }
 
   const refRunKey = typeof args?.runKey === 'string' ? args.runKey.trim() : '';
@@ -1068,7 +1438,24 @@ async function handleSessionContinue(args) {
     (refRunKey ? runRegistry.get(refRunKey) : null) ||
     runRegistry.findLatestBySessionId(sessionId);
 
-  const cwd = prev?.cwd || (typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : null);
+  const settings = resolveEffectiveSettings(DSH_HOME);
+  const inheritedPerm =
+    existingSession?.permissionMode ||
+    prev?.permissionMode ||
+    settings.effective.defaultPermissionMode ||
+    'read-only';
+  const requestedPerm = args?.permission_mode ? String(args.permission_mode).trim() : inheritedPerm;
+  if (!PERMISSION_MODES.includes(requestedPerm)) {
+    return {
+      content: [{ type: 'text', text: `Invalid permission_mode. Allowed: ${PERMISSION_MODES.join(', ')}` }],
+      isError: true,
+    };
+  }
+
+  const cwd =
+    existingSession?.cwd ||
+    prev?.cwd ||
+    (typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : null);
   if (!cwd) {
     return {
       content: [{ type: 'text', text: `No tracked run context found for session "${sessionId}" and no cwd provided.` }],
@@ -1076,22 +1463,52 @@ async function handleSessionContinue(args) {
     };
   }
 
+  let validatedAttachments = [];
+  let promptPrefix = '';
+  try {
+    const att = validateAndFormatAttachments({ attachments: args?.attachments, cwd, dshHome: DSH_HOME });
+    validatedAttachments = att.validated;
+    promptPrefix = att.promptPrefix;
+  } catch (err) {
+    return { content: [{ type: 'text', text: err?.message ?? String(err) }], isError: true };
+  }
+
+  const prevProvider = existingSession?.provider || prev?.provider || null;
+  const prevModel = existingSession?.model || prev?.model || null;
+  const prevModelQualified = prevProvider && prevModel ? `${prevProvider}/${prevModel}` : null;
+  const prevEffort = existingSession?.reasoningEffort ?? prev?.reasoningEffort ?? null;
+
+  const requestedModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : null;
+  const modelChanged = Boolean(requestedModel && prevModelQualified && requestedModel !== prevModelQualified);
+  const requestedEffort =
+    typeof args?.reasoning_effort === 'string' && args.reasoning_effort.trim() ? args.reasoning_effort.trim() : null;
+
+  const effectiveModel = requestedModel || prevModelQualified;
+  // When switching to a different model without explicitly passing reasoning_effort,
+  // omit reasoning_effort so resolveSelection chooses a level valid for the new model.
+  const effectiveEffort = requestedEffort || (!modelChanged && prevEffort ? prevEffort : null);
+
+  const displayPrompt = rawPrompt || 'Please inspect the attached file(s).';
+  const fullTask = promptPrefix ? `${promptPrefix}${displayPrompt}` : displayPrompt;
+
   const followUpArgs = {
-    task: prompt,
+    task: fullTask,
     cwd,
     session_id: sessionId,
     permission_mode: requestedPerm,
-    ...(prev?.provider && prev?.model ? { model: `${prev.provider}/${prev.model}` } : {}),
-    ...(prev?.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
+    ...(effectiveModel ? { model: effectiveModel } : {}),
+    ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
   };
 
   // Fire-and-forget: launch decoupled from the panel's MCP requestId so pane close/reload never kills DSH.
   const launched = await launchDshExecution({
     args: followUpArgs,
     source: 'panel',
-    parentRunKey: prev?.runKey || null,
+    parentRunKey: prev?.runKey || existingSession?.turns?.[existingSession.turns.length - 1]?.runKey || null,
     requestId: null,
     progressToken: null,
+    displayPrompt,
+    attachments: validatedAttachments,
   });
   if (!launched.ok) return launched.response;
 
@@ -1099,16 +1516,101 @@ async function handleSessionContinue(args) {
     log(`panel follow-up ${launched.runKey} failed unexpectedly: ${err?.message ?? err}`);
   });
 
+  const updatedSession = sessionStore.getSession(launched.sessionKey);
   const summary = runRegistry.serializeSummary(launched.runRecord);
   return {
     content: [{ type: 'text', text: `Started panel follow-up ${launched.runKey} on session ${sessionId}.` }],
     structuredContent: {
+      sessionKey: launched.sessionKey,
       runKey: launched.runKey,
       sessionId,
+      session: updatedSession ? sessionStore.serializeSummary(updatedSession, { runRegistry }) : null,
       run: summary,
       serverPid: process.pid,
     },
   };
+}
+
+async function handleSessionArchive(args) {
+  const sessionKey = typeof args?.sessionKey === 'string' ? args.sessionKey.trim() : '';
+  if (!sessionKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: sessionKey must be a non-empty string' }], isError: true };
+  }
+  const archived = args?.archived === true;
+  const res = sessionStore.setArchived(sessionKey, archived);
+  if (!res.ok) {
+    return { content: [{ type: 'text', text: res.error }], isError: true };
+  }
+  const summary = sessionStore.serializeSummary(res.session, { runRegistry });
+  return {
+    content: [{ type: 'text', text: `${archived ? 'Archived' : 'Unarchived'} session ${summary.sessionKey}.` }],
+    structuredContent: {
+      ok: true,
+      session: summary,
+      serverPid: process.pid,
+    },
+  };
+}
+
+async function handleSessionDelete(args) {
+  const sessionKey = typeof args?.sessionKey === 'string' ? args.sessionKey.trim() : '';
+  if (!sessionKey) {
+    return { content: [{ type: 'text', text: 'Invalid arguments: sessionKey must be a non-empty string' }], isError: true };
+  }
+  const deleteDiskSession = args?.deleteDiskSession === true;
+  const res = sessionStore.deleteSession(sessionKey, { deleteDiskSession, runRegistry });
+  if (!res.ok) {
+    return { content: [{ type: 'text', text: res.error }], isError: true };
+  }
+  return {
+    content: [
+      {
+        type: 'text',
+        text: res.deletedDiskSession
+          ? `Deleted session ${res.sessionKey} (and disk directory ${res.deletedDiskPath}).`
+          : `Deleted session ${res.sessionKey} from bridge store.`,
+      },
+    ],
+    structuredContent: {
+      ...res,
+      serverPid: process.pid,
+    },
+  };
+}
+
+async function handleWorkspaceFiles(args) {
+  try {
+    const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : await resolveDefaultCwd();
+    const res = listWorkspaceFiles({
+      cwd,
+      query: typeof args?.query === 'string' ? args.query : '',
+      limit: args?.limit ?? 40,
+    });
+    return {
+      content: [{ type: 'text', text: `Found ${res.files.length} workspace file(s) in ${res.cwd}.` }],
+      structuredContent: res,
+    };
+  } catch (err) {
+    return { content: [{ type: 'text', text: err?.message ?? String(err) }], isError: true };
+  }
+}
+
+async function handleAttachmentStage(args) {
+  try {
+    const staged = stageAttachment({
+      dshHome: DSH_HOME,
+      sessionKey: typeof args?.sessionKey === 'string' && args.sessionKey.trim() ? args.sessionKey.trim() : 'draft',
+      name: args?.name,
+      mimeType: args?.mimeType,
+      base64: args?.base64,
+    });
+    return {
+      content: [{ type: 'text', text: `Staged attachment ${staged.name} (${staged.size} bytes).` }],
+      structuredContent: staged,
+    };
+  } catch (err) {
+    return { content: [{ type: 'text', text: err?.message ?? String(err) }], isError: true };
+  }
 }
 
 async function handleRunCancel(args) {
@@ -1148,10 +1650,12 @@ async function buildSettingsSnapshot(refresh = false) {
   });
 
   const mcpStatus = inspectMcpTimeoutAlignment(settings.effective.defaultTimeout);
+  const defaultCwd = await resolveDefaultCwd();
   return {
     serverVersion: SERVER_VERSION,
     serverPid: process.pid,
     activeRunCount: activeRuns.size,
+    defaultCwd,
     dshBinFound: Boolean(dshBinPath),
     dshBinPath,
     bridgeProfileReady,
@@ -1185,6 +1689,9 @@ async function buildSettingsSnapshot(refresh = false) {
       models: p.models.map((m) => ({
         id: m.id,
         displayName: m.name,
+        contextWindow: m.contextWindow,
+        maxTokens: m.maxTokens,
+        input: m.input,
         isDefault: catalog.defaultModel.provider === p.id && catalog.defaultModel.model === m.id,
         isWebDefault: catalog.webDefaultModel.provider === p.id && catalog.webDefaultModel.model === m.id,
         reasoningEfforts:
@@ -1730,6 +2237,9 @@ function runDsh(options, runState, runSummary, patchFile, progressToken, secrets
 
       if (runRecord) {
         const mapped = runRegistry.recordDshEvent(runRecord.runKey, event, secrets, now);
+        if (mapped?.recorded) {
+          sessionStore.recordEvent(runRecord.runKey, mapped.recorded, runRecord);
+        }
         if (mapped?.progressDetail && progressCoalescer) {
           progressCoalescer.push(mapped.progressDetail, mapped.immediateProgress === true);
         }
@@ -2062,6 +2572,7 @@ function checkStartupAlignment() {
   // Non-blocking background housekeeping (must never block MCP initialize handshake)
   setImmediate(() => {
     cleanupStaleTempPatches(DSH_HOME, log);
+    cleanupStaleStagedAttachments(DSH_HOME, undefined, log);
     void cleanupOrphanChildren(DSH_HOME, log);
   });
 }

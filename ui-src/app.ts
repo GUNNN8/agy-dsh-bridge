@@ -3,7 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import { RunsController } from './runs.js';
+import { SessionsController, type SettingsCatalogBridge } from './sessions.js';
 
 type Lang = 'en' | 'zh';
 
@@ -15,6 +15,9 @@ interface ModelSelection {
 interface ModelInfo {
   id: string;
   displayName?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: string[];
   isDefault?: boolean;
   isWebDefault?: boolean;
   reasoningEfforts?: string[] | null;
@@ -95,6 +98,7 @@ interface Snapshot {
   serverVersion: string;
   serverPid?: number;
   activeRunCount?: number;
+  defaultCwd?: string;
   dshBinFound: boolean;
   dshBinPath: string | null;
   bridgeProfileReady: boolean;
@@ -325,7 +329,8 @@ let initialResultReceived = false;
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.5.0' }, {});
-let runsController: RunsController | null = null;
+let sessionsController: SessionsController | null = null;
+let statusFadeTimer: ReturnType<typeof setTimeout> | null = null;
 
 function numOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -446,16 +451,29 @@ function setLoading(busy: boolean) {
 }
 
 function showStatus(text: string, kind: 'ok' | 'err' | null) {
+  if (statusFadeTimer) {
+    clearTimeout(statusFadeTimer);
+    statusFadeTimer = null;
+  }
   const banner = el('status-banner');
+  const textEl = el('status-banner-text');
   if (!text) {
     banner.hidden = true;
-    banner.textContent = '';
+    textEl.textContent = '';
     banner.className = 'status-banner';
     return;
   }
   banner.hidden = false;
-  banner.textContent = text;
+  textEl.textContent = text;
   banner.className = `status-banner ${kind === 'ok' ? 'is-ok' : kind === 'err' ? 'is-err' : ''}`;
+  if (kind === 'ok') {
+    statusFadeTimer = setTimeout(() => {
+      statusFadeTimer = null;
+      banner.hidden = true;
+      textEl.textContent = '';
+      banner.className = 'status-banner';
+    }, 3500);
+  }
 }
 
 function textFor(key: keyof (typeof I18N)['en']): string {
@@ -1126,6 +1144,7 @@ function renderSnapshot(snap: Snapshot, preserveDraftSelection = false) {
   el('cap-empty-note').textContent = t.capEmpty;
 
   el('footer-info').textContent = `agy-dsh-bridge v${snap.serverVersion}${snap.serverPid ? ` · PID ${snap.serverPid}` : ''} · ${snap.settingsPath}`;
+  sessionsController?.onSettingsUpdated(snap as unknown as SettingsCatalogBridge);
 }
 
 function validateProfileInput(): boolean {
@@ -1296,7 +1315,11 @@ el('lang-toggle').addEventListener('click', () => {
   } else {
     applyStaticTranslations();
   }
-  runsController?.applyTranslations();
+  sessionsController?.applyTranslations();
+});
+
+el('status-banner-close').addEventListener('click', () => {
+  showStatus('', null);
 });
 
 el('refresh-btn').addEventListener('click', () => {
@@ -1377,12 +1400,14 @@ app.onhostcontextchanged = (ctx) => {
 
 applyStaticTranslations();
 
-runsController = new RunsController({
+sessionsController = new SessionsController({
   app,
   getLang: () => lang,
+  getSettings: () => (currentSnapshot as unknown as SettingsCatalogBridge | null),
   showBanner: showStatus,
   onActiveTabChange: (tab) => {
     el<HTMLButtonElement>('refresh-btn').hidden = tab !== 'settings';
+    el('page-subtitle').hidden = tab !== 'settings';
   },
 });
 
@@ -1393,7 +1418,7 @@ if (hostCtx?.locale && hostCtx.locale.toLowerCase().startsWith('zh')) {
 }
 applyThemeFromContext(hostCtx);
 applyStaticTranslations();
-runsController.start();
+sessionsController.start();
 
 setTimeout(() => {
   if (!initialResultReceived && !currentSnapshot) {
