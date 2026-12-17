@@ -13,10 +13,28 @@ import { getBridgeTmpDir } from './lib/catalog.mjs';
 import {
   DEFAULT_MCP_SERVER_KEY,
   PLUGIN_DIR_NAME,
+  STANDALONE_RUNTIME_MARKER,
   getPluginInstallDir,
   getStandaloneMcpConfigPath,
+  getStandaloneRuntimeDir,
+  isPackagedInstallPath,
 } from './lib/constants.mjs';
-import { getBridgeProfileName, getDshHome, getMcpServerName, getSettingsPath } from './lib/settings.mjs';
+import { SERVER_VERSION, getBridgeProfileName, getDshHome, getMcpServerName, getSettingsPath } from './lib/settings.mjs';
+
+if (process.argv.includes('-h') || process.argv.includes('--help')) {
+  console.log(`agy-dsh-bridge uninstaller (v${SERVER_VERSION})
+
+Usage:
+  agy-dsh-bridge uninstall [options]
+  node uninstall.mjs [options]
+
+Options:
+  --remove-profile   Also delete ~/.dsh/profiles/agy-bridge
+  --remove-settings  Also delete ~/.dsh/agy-bridge.json
+  -h, --help         Show this help
+`);
+  process.exit(0);
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROFILE = getBridgeProfileName();
@@ -27,6 +45,7 @@ const profileDir = path.join(dshHome, 'profiles', PROFILE);
 const settingsPath = getSettingsPath(dshHome);
 const pluginDir = getPluginInstallDir();
 const mcpConfig = getStandaloneMcpConfigPath();
+const standaloneRuntimeDir = getStandaloneRuntimeDir(dshHome);
 
 const removeProfile = process.argv.includes('--remove-profile');
 const removeSettings = process.argv.includes('--remove-settings');
@@ -77,6 +96,19 @@ if (!existsSync(mcpConfig)) {
     say(`  removed ${keys.join(', ')} (backup: ${backup}); remaining servers: ${others.join(', ') || '(none)'}`);
   } else {
     say('  no standalone bridge entry registered — nothing to remove.');
+  }
+}
+if (existsSync(standaloneRuntimeDir) && path.resolve(standaloneRuntimeDir) !== path.resolve(HERE)) {
+  let managedName = null;
+  try {
+    managedName =
+      JSON.parse(readFileSync(path.join(standaloneRuntimeDir, STANDALONE_RUNTIME_MARKER), 'utf8'))?.name ?? null;
+  } catch {
+    /* ignore */
+  }
+  if (managedName === PLUGIN_DIR_NAME) {
+    rmSync(standaloneRuntimeDir, { recursive: true, force: true });
+    say(`  deleted standalone runtime directory (${standaloneRuntimeDir}).`);
   }
 }
 
@@ -138,5 +170,9 @@ if (removeProfile || removeSettings) {
 }
 
 say('');
-say(`Rollback done. If you no longer need the source checkout, delete ${HERE}.`);
+if (isPackagedInstallPath(HERE)) {
+  say('Rollback done.');
+} else {
+  say(`Rollback done. If you no longer need the source checkout, delete ${HERE}.`);
+}
 say(`Kept on purpose: DSH sessions under ${path.join(dshHome, 'sessions')}, and mcp_config backups.`);

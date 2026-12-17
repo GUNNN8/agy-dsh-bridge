@@ -1,7 +1,7 @@
 {
   "name": "agy-dsh-bridge",
   "displayName": "DSH Bridge",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Bridge DeepSeek Harness (DSH) headless runs with native Antigravity background execution, live sidebar run monitor with zero-AGY-token follow-up chat, multi-provider model catalogs, and settings.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

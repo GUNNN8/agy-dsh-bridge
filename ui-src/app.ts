@@ -330,7 +330,7 @@ let initialResultReceived = false;
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.5.0' }, {});
+const app = new App({ name: 'agy-dsh-bridge-settings', version: '0.5.1' }, {});
 let sessionsController: SessionsController | null = null;
 let statusFadeTimer: ReturnType<typeof setTimeout> | null = null;
 

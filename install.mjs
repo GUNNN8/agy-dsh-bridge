@@ -5,6 +5,8 @@
 //   node install.mjs                 Install as an Antigravity plugin (~/.gemini/config/plugins/agy-dsh-bridge)
 //   node install.mjs --mode plugin   Same as default (migrates any legacy standalone dsh-bridge entry)
 //   node install.mjs --mode standalone  Register directly in ~/.gemini/config/mcp_config.json without plugin UI
+//   node install.mjs --copy          Copy self-contained runtime into plugin/runtime dir (auto for npm/npx)
+//   node install.mjs --link          Reference current source checkout directly (default for git checkouts)
 //   node install.mjs --keep-timeout  Keep an existing positive timeoutSeconds instead of migrating to -1
 //
 // Rollback: node uninstall.mjs [--remove-profile] [--remove-settings]
@@ -12,9 +14,11 @@
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -23,10 +27,13 @@ import {
   DEFAULT_AGY_TIMEOUT,
   DEFAULT_MCP_SERVER_KEY,
   PLUGIN_DIR_NAME,
+  STANDALONE_RUNTIME_MARKER,
   getGeminiConfigDir,
   getPluginInstallDir,
   getPluginMcpConfigPath,
   getStandaloneMcpConfigPath,
+  getStandaloneRuntimeDir,
+  isPackagedInstallPath,
 } from './lib/constants.mjs';
 import { resolveDshBin } from './lib/dsh-bin.mjs';
 import {
@@ -34,6 +41,7 @@ import {
   HARD_MAX_TIMEOUT,
   MAX_TIMEOUT,
   MIN_TIMEOUT,
+  SERVER_VERSION,
   clampInt,
   envNumber,
   getBridgeProfileName,
@@ -49,14 +57,40 @@ const SERVER_NAME = getMcpServerName();
 const MARK_START = '# >>> agy-dsh-bridge';
 const MARK_END = '# <<< agy-dsh-bridge';
 
+if (process.argv.includes('-h') || process.argv.includes('--help')) {
+  console.log(`agy-dsh-bridge installer (v${SERVER_VERSION})
+
+Usage:
+  agy-dsh-bridge install [options]
+  node install.mjs [options]
+
+Options:
+  --mode plugin|standalone  Install as Antigravity plugin (default) or standalone MCP server
+  --standalone              Shorthand for --mode standalone
+  --copy                    Copy self-contained runtime into target dir (default for npm/npx)
+  --link                    Reference current checkout directly (default for local source repos)
+  --keep-timeout            Keep an existing positive timeoutSeconds instead of migrating to -1
+  -h, --help                Show this help
+`);
+  process.exit(0);
+}
+
 const modeFlagIdx = process.argv.indexOf('--mode');
 const rawMode = modeFlagIdx >= 0 ? process.argv[modeFlagIdx + 1] : 'plugin';
 const INSTALL_MODE = process.argv.includes('--standalone') ? 'standalone' : rawMode;
 const KEEP_TIMEOUT = process.argv.includes('--keep-timeout');
+const FORCE_COPY = process.argv.includes('--copy');
+const FORCE_LINK = process.argv.includes('--link');
+if (FORCE_COPY && FORCE_LINK) {
+  console.error('✗ Cannot combine --copy and --link.');
+  process.exit(1);
+}
 if (INSTALL_MODE !== 'plugin' && INSTALL_MODE !== 'standalone') {
   console.error(`✗ Unsupported --mode "${INSTALL_MODE}". Use "plugin" or "standalone".`);
   process.exit(1);
 }
+const PACKAGED_INSTALL = isPackagedInstallPath(HERE);
+const COPY_RUNTIME = FORCE_COPY ? true : FORCE_LINK ? false : PACKAGED_INSTALL;
 
 const dshHome = getDshHome();
 const profileDir = path.join(dshHome, 'profiles', PROFILE);
@@ -155,18 +189,15 @@ if (INSTALL_MODE === 'plugin') {
   const migratedLegacy = removeLegacyStandaloneEntry();
   mkdirSync(path.join(pluginDir, 'assets'), { recursive: true });
 
-  const copyIfExternal = (relPath) => {
-    const src = path.join(HERE, relPath);
-    const dest = path.join(pluginDir, relPath);
-    if (!existsSync(src)) return;
-    if (path.resolve(src) === path.resolve(dest)) return;
-    mkdirSync(path.dirname(dest), { recursive: true });
-    copyFileSync(src, dest);
-  };
+  const isInPlacePlugin = path.resolve(HERE) === path.resolve(pluginDir);
+  copyFileIfExternal(pluginDir, 'plugin.json');
+  copyFileIfExternal(pluginDir, path.join('assets', 'logo.svg'));
+  copyFileIfExternal(pluginDir, 'README.md');
 
-  copyIfExternal('plugin.json');
-  copyIfExternal(path.join('assets', 'logo.svg'));
-  copyIfExternal('README.md');
+  if (COPY_RUNTIME && !isInPlacePlugin) {
+    copyRuntimeBundle(pluginDir);
+    say(`copied self-contained zero-dependency runtime into ${pluginDir}`);
+  }
 
   const pluginCfg = readOrCreateJson(pluginMcpConfig, { mcpServers: {} });
   pluginCfg.mcpServers = pluginCfg.mcpServers && typeof pluginCfg.mcpServers === 'object' ? pluginCfg.mcpServers : {};
@@ -189,13 +220,13 @@ if (INSTALL_MODE === 'plugin') {
 
   const keptTimeout = resolveTimeoutSeconds(prevEntry, migratedLegacy);
   const mergedTools = mergeToolsConfig(prevEntry, migratedLegacy);
-  const isInPlacePlugin = path.resolve(HERE) === path.resolve(pluginDir);
+  const usePluginRoot = isInPlacePlugin || COPY_RUNTIME;
 
   pluginCfg.mcpServers[pluginKey] = {
     ...prevEntry,
     command: process.execPath,
-    args: [isInPlacePlugin ? '${PLUGIN_ROOT}/dsh-mcp.mjs' : path.join(HERE, 'dsh-mcp.mjs')],
-    cwd: isInPlacePlugin ? '${PLUGIN_ROOT}' : HERE,
+    args: [usePluginRoot ? '${PLUGIN_ROOT}/dsh-mcp.mjs' : path.join(HERE, 'dsh-mcp.mjs')],
+    cwd: usePluginRoot ? '${PLUGIN_ROOT}' : HERE,
     env: mergedEnv,
     timeoutSeconds: keptTimeout,
     tools: mergedTools,
@@ -204,6 +235,7 @@ if (INSTALL_MODE === 'plugin') {
   writeFileSync(pluginMcpConfig, JSON.stringify(pluginCfg, null, 2) + '\n', 'utf8');
   say(
     `plugin installed (${pluginMcpConfig}); server="${PLUGIN_DIR_NAME}_${pluginKey}" ` +
+      `runtime=${usePluginRoot ? 'self-contained' : 'linked'} ` +
       `timeoutSeconds=${keptTimeout} dsh_run.background="always"`
   );
   if (migratedLegacy) {
@@ -217,17 +249,35 @@ if (INSTALL_MODE === 'plugin') {
   say(`  • profile patch   ${profilePatch}`);
   say(`  • Antigravity     ${pluginDir}`);
   say('');
-  say('! Warning: Re-running install.mjs updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
+  say('! Warning: Re-running install updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
   say('  and terminates any currently running background DSH tasks (saved sessions remain resumable via session_id).');
   say('');
   say('Next:');
   say('  1. Open or restart Antigravity (or refresh MCP servers) so it loads plugin "agy-dsh-bridge".');
   say('  2. Look for "DSH Bridge" in the left sidebar or side pane "+" menu to adjust settings visually.');
-  say('  3. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
-  say('  4. Rollback anytime: `node uninstall.mjs` (or `uninstall.cmd` on Windows).');
+  if (PACKAGED_INSTALL) {
+    say('  3. Run `npx -y agy-dsh-bridge selftest` (or `agy-dsh-bridge selftest`) to verify everything works.');
+    say('  4. Rollback anytime: `npx -y agy-dsh-bridge uninstall` (or `agy-dsh-bridge uninstall`).');
+  } else {
+    say('  3. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
+    say('  4. Rollback anytime: `node uninstall.mjs` (or `uninstall.cmd` on Windows).');
+  }
   say('');
 } else {
   step(3, `Antigravity standalone MCP config  ->  ${standaloneMcpConfig}`);
+
+  const standaloneRuntimeDir = getStandaloneRuntimeDir(dshHome);
+  let targetRuntimeRoot = HERE;
+  if (COPY_RUNTIME && path.resolve(HERE) !== path.resolve(standaloneRuntimeDir)) {
+    copyRuntimeBundle(standaloneRuntimeDir);
+    writeFileSync(
+      path.join(standaloneRuntimeDir, STANDALONE_RUNTIME_MARKER),
+      JSON.stringify({ name: PLUGIN_DIR_NAME, version: SERVER_VERSION }, null, 2) + '\n',
+      'utf8'
+    );
+    targetRuntimeRoot = standaloneRuntimeDir;
+    say(`copied self-contained zero-dependency runtime into ${standaloneRuntimeDir}`);
+  }
 
   const config = readOrCreateJson(standaloneMcpConfig, { mcpServers: {} }, true);
   config.mcpServers = config.mcpServers && typeof config.mcpServers === 'object' ? config.mcpServers : {};
@@ -250,8 +300,8 @@ if (INSTALL_MODE === 'plugin') {
   config.mcpServers[SERVER_NAME] = {
     ...prevEntry,
     command: process.execPath,
-    args: [path.join(HERE, 'dsh-mcp.mjs')],
-    cwd: HERE,
+    args: [path.join(targetRuntimeRoot, 'dsh-mcp.mjs')],
+    cwd: targetRuntimeRoot,
     env: mergedEnv,
     timeoutSeconds: keptTimeout,
     tools: mergedTools,
@@ -259,22 +309,54 @@ if (INSTALL_MODE === 'plugin') {
   writeFileSync(standaloneMcpConfig, JSON.stringify(config, null, 2) + '\n', 'utf8');
   const others = Object.keys(config.mcpServers).filter((k) => k !== SERVER_NAME);
   say(
-    `server "${SERVER_NAME}" merge-updated (node: ${process.execPath}, timeoutSeconds: ${keptTimeout}, dsh_run.background: "always"); ` +
+    `server "${SERVER_NAME}" merge-updated (node: ${process.execPath}, runtime: ${COPY_RUNTIME ? 'self-contained' : 'linked'}, ` +
+      `timeoutSeconds: ${keptTimeout}, dsh_run.background: "always"); ` +
       `other servers kept: ${others.join(', ') || '(none)'}`
   );
   warnOnTimeout(mergedEnv, keptTimeout);
 
   say('');
-  say('! Warning: Re-running install.mjs updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
+  say('! Warning: Re-running install updates mcp_config.json, which triggers an Antigravity Hub hot-reload');
   say('  and terminates any currently running background DSH tasks (saved sessions remain resumable via session_id).');
   say('');
   say('Install finished (standalone mode). Next:');
   say(`  1. Restart Antigravity so it picks up "${SERVER_NAME}".`);
-  say('  2. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
+  if (PACKAGED_INSTALL) {
+    say('  2. Run `npx -y agy-dsh-bridge selftest` (or `agy-dsh-bridge selftest`) to verify everything works.');
+  } else {
+    say('  2. Run `npm test` (offline guardrails) or `node selftest.mjs` to verify everything works.');
+  }
   say('');
 }
 
 // ---------- helpers ----------
+
+function copyFileIfExternal(destRoot, relPath) {
+  const src = path.join(HERE, relPath);
+  const dest = path.join(destRoot, relPath);
+  if (!existsSync(src)) return;
+  if (path.resolve(src) === path.resolve(dest)) return;
+  mkdirSync(path.dirname(dest), { recursive: true });
+  copyFileSync(src, dest);
+}
+
+function copyDirClean(srcDir, destDir) {
+  if (!existsSync(srcDir)) die(`missing required directory: ${srcDir}`);
+  if (path.resolve(srcDir) === path.resolve(destDir)) return;
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(path.dirname(destDir), { recursive: true });
+  cpSync(srcDir, destDir, { recursive: true, force: true });
+}
+
+function copyRuntimeBundle(destRoot) {
+  const requiredFiles = ['dsh-mcp.mjs', path.join('ui', 'settings.html')];
+  for (const rel of requiredFiles) {
+    const src = path.join(HERE, rel);
+    if (!existsSync(src)) die(`missing required runtime file: ${src}`);
+    copyFileIfExternal(destRoot, rel);
+  }
+  copyDirClean(path.join(HERE, 'lib'), path.join(destRoot, 'lib'));
+}
 
 function removeLegacyStandaloneEntry() {
   if (!existsSync(standaloneMcpConfig)) return null;

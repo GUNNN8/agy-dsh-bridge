@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="./assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
+  <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
   <h1>agy-dsh-bridge</h1>
-  <p><a href="./README.md">简体中文</a> · <b>English</b></p>
+  <p><a href="https://github.com/GUNNN8/agy-dsh-bridge/blob/main/README.md">简体中文</a> · <b>English</b></p>
 </div>
 
 A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, a **live sidebar run monitor with zero-AGY-token follow-up chat**, and an interactive settings panel.
@@ -9,11 +9,11 @@ A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that con
 <table>
   <tr>
     <td align="center" width="36%">
-      <img src="./assets/preview-chat.png" alt="DSH Bridge sidebar streaming chat with collapsible Activity Trace and Quote to Chat" />
+      <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/preview-chat.png" alt="DSH Bridge sidebar streaming chat with collapsible Activity Trace and Quote to Chat" />
       <br /><sub><b>Sidebar Streaming Chat (0 AGY Tokens · Activity Trace · Quote to Chat)</b></sub>
     </td>
     <td align="center" width="64%">
-      <img src="./assets/preview-settings.png" alt="DSH Bridge modular Settings panel with Bento status grid" />
+      <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/preview-settings.png" alt="DSH Bridge modular Settings panel with Bento status grid" />
       <br /><sub><b>Visual Settings Panel (Environment Status · Models · Permissions &amp; MCP Sync)</b></sub>
     </td>
   </tr>
@@ -58,7 +58,26 @@ A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that con
 
 ## Installation
 
-Clone or download this repository, then run the cross-platform Node installer:
+### Option 1: One-command install via npm / npx (recommended)
+
+No git clone required:
+
+```bash
+npx -y agy-dsh-bridge install
+```
+
+Or install globally first:
+
+```bash
+npm install -g agy-dsh-bridge
+agy-dsh-bridge install
+```
+
+> When installed via `npx` or npm, the installer automatically copies the self-contained zero-dependency runtime (`dsh-mcp.mjs`, `lib/`, `ui/settings.html`, etc.) into `~/.gemini/config/plugins/agy-dsh-bridge/` and writes `${PLUGIN_ROOT}/dsh-mcp.mjs` into `mcp_config.json`—so clearing npm / `npx` caches never breaks the installed plugin.
+
+### Option 2: Install from source (for local development)
+
+Clone or download this repository, then run the cross-platform Node installer (references your checkout directly by default; pass `--copy` to copy runtime files instead):
 
 ```bash
 node install.mjs
@@ -68,25 +87,31 @@ Platform shortcuts are also included:
 - **Windows**: double-click `install.cmd` (or run `node install.mjs`)
 - **macOS / Linux**: `./install.sh` (or run `node install.mjs`)
 
-### What `install.mjs` touches
+### What the installer touches
 
-By default (`--mode plugin`), `install.mjs` updates three locations safely and idempotently:
+By default (`--mode plugin`), installation updates three locations safely and idempotently:
 
 1. **DSH profile (`~/.dsh/profiles/agy-bridge/`)**: Created once from DSH's built-in `headless` template.
 2. **Profile patch (`~/.dsh/profiles/agy-bridge/cordis.patch.yml`)**: Updates only the managed `# >>> agy-dsh-bridge ... # <<< agy-dsh-bridge` block to re-enable `credentials`, `authorization`, and `deepseek-account` (disabled by default in `headless`) so credentials saved in DSH GUI work seamlessly.
-3. **Antigravity plugin (`~/.gemini/config/plugins/agy-dsh-bridge/`)**: Installs `plugin.json`, `assets/logo.svg`, `README.md`, and `mcp_config.json` (configuring `timeoutSeconds: -1` and `tools.dsh_run.background: "always"`, while preserving custom `env`). If you previously registered a standalone `"dsh-bridge"` server in `~/.gemini/config/mcp_config.json`, `install.mjs` backs it up, migrates your custom configuration, and removes the duplicate standalone entry.
+3. **Antigravity plugin (`~/.gemini/config/plugins/agy-dsh-bridge/`)**: Installs `plugin.json`, `assets/logo.svg`, `README.md`, and `mcp_config.json` (configuring `timeoutSeconds: -1` and `tools.dsh_run.background: "always"`, while preserving custom `env`; also copies the self-contained runtime when run via npm / `npx`). If you previously registered a standalone `"dsh-bridge"` server in `~/.gemini/config/mcp_config.json`, the installer backs it up, migrates your custom configuration, and removes the duplicate standalone entry.
 
-### Upgrading from v0.3.x
+### Upgrading & migration
 
-To upgrade from v0.3.x, simply re-run `node install.mjs`:
-- The installer smoothly migrates any legacy positive `timeoutSeconds` value (such as `900`) to `-1` and writes `tools.dsh_run.background: "always"` into `mcp_config.json` to enable Antigravity's native async background mode and long-run timeouts.
+To upgrade from npm or migrate from v0.3.x, simply re-run the installer:
+
+```bash
+npx -y agy-dsh-bridge@latest install
+# From a source checkout: node install.mjs
+```
+
+- The installer refreshes the copied runtime, smoothly migrates any legacy positive `timeoutSeconds` value (such as `900`) to `-1`, and writes `tools.dsh_run.background: "always"` into `mcp_config.json` to enable Antigravity's native async background mode and long-run timeouts.
 - If you intentionally want to keep a custom positive `timeoutSeconds` value, pass `--keep-timeout`:
   ```bash
-  node install.mjs --keep-timeout
+  npx -y agy-dsh-bridge install --keep-timeout
   ```
-- **Hot-reload notice**: Re-running `node install.mjs` updates `mcp_config.json` and triggers an Antigravity Desktop Hub hot reload, gracefully stopping any currently running background DSH tasks (see [Process Lifecycle & Hot Reload](#process-lifecycle--hot-reload)).
+- **Hot-reload notice**: Re-running the installer updates `mcp_config.json` and triggers an Antigravity Desktop Hub hot reload, gracefully stopping any currently running background DSH tasks (see [Process Lifecycle & Hot Reload](#process-lifecycle--hot-reload)).
 
-> **Standalone MCP mode (without plugin UI)**: Run `node install.mjs --mode standalone` to register directly in `~/.gemini/config/mcp_config.json` instead (supports the same upgrade migration and `--keep-timeout` flag).
+> **Standalone MCP mode (without plugin UI)**: Run `npx -y agy-dsh-bridge install --mode standalone` (or `node install.mjs --mode standalone`) to register directly in `~/.gemini/config/mcp_config.json` instead (when run via npm / `npx`, the self-contained runtime is copied to `~/.dsh/agy-bridge-runtime/`; supports the same upgrade migration and `--keep-timeout` flag).
 
 Restart Antigravity (or wait for Hub hot reload / refresh MCP servers) after installation so it picks up the plugin and sidebar entry.
 
@@ -248,20 +273,21 @@ Verify timeout/watchdog logic, concurrency & deduplication guardrails, temp patc
 ```bash
 npm test
 # Equivalent to:
-node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs
+node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs test/v051-npm-packaging.test.mjs
 ```
 
 ### Syntax check & live end-to-end self-tests
 
 ```bash
-node --check dsh-mcp.mjs
-node selftest.mjs
+npm run check
+npx -y agy-dsh-bridge selftest
+# From a source checkout: node selftest.mjs
 ```
 
 Optional: force a specific model for the live smoke tests:
 
 ```bash
-DSH_SELFTEST_MODEL=deepseek-official/deepseek-flash node selftest.mjs
+DSH_SELFTEST_MODEL=deepseek-official/deepseek-flash npx -y agy-dsh-bridge selftest
 ```
 
 ### Rebuild the single-file UI (developers only)
@@ -276,16 +302,19 @@ npm run build:ui
 ### Uninstall / Rollback
 
 ```bash
-node uninstall.mjs
+npx -y agy-dsh-bridge uninstall
+# Global install: agy-dsh-bridge uninstall
+# From a source checkout: node uninstall.mjs
+#
 # Optional flags:
 #   --remove-profile   also delete ~/.dsh/profiles/agy-bridge
 #   --remove-settings  also delete ~/.dsh/agy-bridge.json
 ```
 
-Or run `uninstall.cmd` (Windows) / `./uninstall.sh` (macOS / Linux).
+Source checkouts also include `uninstall.cmd` (Windows) / `./uninstall.sh` (macOS / Linux).
 
 ---
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](https://github.com/GUNNN8/agy-dsh-bridge/blob/main/LICENSE)

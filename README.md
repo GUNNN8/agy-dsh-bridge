@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="./assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
+  <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
   <h1>agy-dsh-bridge</h1>
-  <p><b>简体中文</b> · <a href="./README.en.md">English</a></p>
+  <p><b>简体中文</b> · <a href="https://github.com/GUNNN8/agy-dsh-bridge/blob/main/README.en.md">English</a></p>
 </div>
 
 一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏、**侧边栏实时会话流与零 AGY 额度轻追问**以及可视化设置面板。
@@ -9,11 +9,11 @@
 <table>
   <tr>
     <td align="center" width="36%">
-      <img src="./assets/preview-chat.png" alt="DSH Bridge 侧边栏流式聊天与可折叠活动轨迹" />
+      <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/preview-chat.png" alt="DSH Bridge 侧边栏流式聊天与可折叠活动轨迹" />
       <br /><sub><b>侧边栏流式聊天（0 AGY Token 续聊 · 活动轨迹 · 引用到主对话）</b></sub>
     </td>
     <td align="center" width="64%">
-      <img src="./assets/preview-settings.png" alt="DSH Bridge 模块化可视化设置与 Bento 运行环境面板" />
+      <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/preview-settings.png" alt="DSH Bridge 模块化可视化设置与 Bento 运行环境面板" />
       <br /><sub><b>可视化设置面板（运行环境状态 · 模型渠道 · 权限与 MCP 同步）</b></sub>
     </td>
   </tr>
@@ -58,7 +58,26 @@
 
 ## 安装
 
-下载或克隆本仓库后，在目录中执行跨平台安装命令：
+### 方式一：通过 npm / npx 一键安装（推荐）
+
+无需克隆仓库，直接运行：
+
+```bash
+npx -y agy-dsh-bridge install
+```
+
+或全局安装后再执行：
+
+```bash
+npm install -g agy-dsh-bridge
+agy-dsh-bridge install
+```
+
+> 通过 `npx` 或全局 npm 安装时，安装器会自动把零依赖运行时文件（`dsh-mcp.mjs`、`lib/`、`ui/settings.html` 等）**自包含拷贝**到 `~/.gemini/config/plugins/agy-dsh-bridge/`，并在 `mcp_config.json` 中使用 `${PLUGIN_ROOT}/dsh-mcp.mjs`——即使后续清理 npm / `npx` 缓存，插件依然永久可用。
+
+### 方式二：从源码仓库安装（适合二次开发）
+
+下载或克隆本仓库后，在目录中执行跨平台安装命令（默认直接引用当前源码目录，修改代码后刷新 MCP 即可生效；如需强制拷贝运行文件可加 `--copy`）：
 
 ```bash
 node install.mjs
@@ -74,19 +93,25 @@ node install.mjs
 
 1. **DSH profile（`~/.dsh/profiles/agy-bridge/`）**：首次安装时从 DSH 内置的 `headless` 模板初始化。
 2. **Profile 补丁（`~/.dsh/profiles/agy-bridge/cordis.patch.yml`）**：仅维护 `# >>> agy-dsh-bridge ... # <<< agy-dsh-bridge` 区块，重新启用 `credentials`、`authorization`、`deepseek-account`（`headless` 默认禁用交互凭据库），使你在 DSH 界面保存的 API Key 与账号登录可直接生效。
-3. **Antigravity 插件（`~/.gemini/config/plugins/agy-dsh-bridge/`）**：写入 `plugin.json`、`assets/logo.svg`、`README.md` 与 `mcp_config.json`（默认配置 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`，并保留自定义 `env`）。若你之前在 `~/.gemini/config/mcp_config.json` 注册过旧版独立 `dsh-bridge` 条目，安装器会自动备份、迁移其中的自定义配置并移除重复条目。
+3. **Antigravity 插件（`~/.gemini/config/plugins/agy-dsh-bridge/`）**：写入 `plugin.json`、`assets/logo.svg`、`README.md` 与 `mcp_config.json`（默认配置 `timeoutSeconds: -1` 与 `tools.dsh_run.background: "always"`，并保留自定义 `env`；通过 npm / `npx` 安装时同时拷贝完整运行时文件）。若你之前在 `~/.gemini/config/mcp_config.json` 注册过旧版独立 `dsh-bridge` 条目，安装器会自动备份、迁移其中的自定义配置并移除重复条目。
 
-### 从 v0.3.x 升级迁移
+### 升级与迁移
 
-从 v0.3.x 升级时，只需重新运行 `node install.mjs`：
-- 安装器会自动将旧版 `mcp_config.json` 中的正数 `timeoutSeconds`（例如 `900`）平滑迁移为 `-1`，并写入 `tools.dsh_run.background: "always"`，以启用 Antigravity 原生异步后台模式与长任务超时上限。
+无论是从 npm 升级到新版还是从 `v0.3.x` 迁移，只需重新运行安装命令即可：
+
+```bash
+npx -y agy-dsh-bridge@latest install
+# 源码仓库用户：node install.mjs
+```
+
+- 安装器会自动覆盖更新自包含运行时文件，并将旧版 `mcp_config.json` 中的正数 `timeoutSeconds`（例如 `900`）平滑迁移为 `-1`，同时写入 `tools.dsh_run.background: "always"`，以启用 Antigravity 原生异步后台模式与长任务超时上限。
 - 若你希望保留自定义的正数超时值，可传入 `--keep-timeout` 参数：
   ```bash
-  node install.mjs --keep-timeout
+  npx -y agy-dsh-bridge install --keep-timeout
   ```
-- **热重载提醒**：重跑 `node install.mjs` 更新 `mcp_config.json` 会触发 Antigravity Desktop Hub 热重载，优雅终止当前运行中的后台 DSH 任务（详见[进程生命周期与热重载](#进程生命周期与热重载)）。
+- **热重载提醒**：重跑安装命令更新 `mcp_config.json` 会触发 Antigravity Desktop Hub 热重载，优雅终止当前运行中的后台 DSH 任务（详见[进程生命周期与热重载](#进程生命周期与热重载)）。
 
-> **独立 MCP 模式（不启用插件 UI）**：可运行 `node install.mjs --mode standalone`，仅向 `~/.gemini/config/mcp_config.json` 写入服务条目（同样支持上述升级迁移与 `--keep-timeout` 参数）。
+> **独立 MCP 模式（不启用插件 UI）**：可运行 `npx -y agy-dsh-bridge install --mode standalone`（或 `node install.mjs --mode standalone`），仅向 `~/.gemini/config/mcp_config.json` 写入服务条目（通过 npm / `npx` 运行时会自动将运行时拷贝至 `~/.dsh/agy-bridge-runtime/`，同样支持升级迁移与 `--keep-timeout`）。
 
 安装完成后，请重启 Antigravity（或等待 Hub 自动热重载 / 刷新 MCP 服务），即可在侧边栏看到 **DSH Bridge**。
 
@@ -248,20 +273,21 @@ node install.mjs
 ```bash
 npm test
 # 等价于：
-node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs
+node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs test/v051-npm-packaging.test.mjs
 ```
 
 ### 语法检查与端到端自检
 
 ```bash
-node --check dsh-mcp.mjs
-node selftest.mjs
+npm run check
+npx -y agy-dsh-bridge selftest
+# 源码仓库用户：node selftest.mjs
 ```
 
 如需指定冒烟测试模型：
 
 ```bash
-DSH_SELFTEST_MODEL=deepseek-official/deepseek-flash node selftest.mjs
+DSH_SELFTEST_MODEL=deepseek-official/deepseek-flash npx -y agy-dsh-bridge selftest
 ```
 
 ### 重新打包单文件界面（仅开发者修改 `ui-src/` 时需要）
@@ -276,16 +302,19 @@ npm run build:ui
 ### 卸载与回滚
 
 ```bash
-node uninstall.mjs
+npx -y agy-dsh-bridge uninstall
+# 全局安装用户：agy-dsh-bridge uninstall
+# 源码仓库用户：node uninstall.mjs
+#
 # 可选参数：
 #   --remove-profile   同时删除 ~/.dsh/profiles/agy-bridge
 #   --remove-settings  同时删除 ~/.dsh/agy-bridge.json
 ```
 
-也可直接运行 `uninstall.cmd`（Windows）或 `./uninstall.sh`（macOS / Linux）。
+源码仓库也提供快捷脚本 `uninstall.cmd`（Windows）或 `./uninstall.sh`（macOS / Linux）。
 
 ---
 
 ## 开源协议
 
-[MIT](./LICENSE)
+[MIT](https://github.com/GUNNN8/agy-dsh-bridge/blob/main/LICENSE)

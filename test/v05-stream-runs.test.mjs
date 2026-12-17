@@ -33,6 +33,7 @@ import {
   validateAndFormatAttachments,
 } from '../lib/attachments.mjs';
 import { extractContextWindow } from '../lib/catalog.mjs';
+import { SERVER_VERSION } from '../lib/settings.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
@@ -446,7 +447,7 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
         capabilities: {},
         clientInfo: { name: 'v05-test', version: '1.0' },
       });
-      assert.equal(init.result.serverInfo.version, '0.5.0');
+      assert.equal(init.result.serverInfo.version, SERVER_VERSION);
 
       const listRes = await client.request('tools/list');
       const allTools = listRes.result.tools;

@@ -1,29 +1,59 @@
 {
   "name": "agy-dsh-bridge",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin for DeepSeek Harness (DSH) in headless mode.",
   "type": "module",
   "license": "MIT",
+  "author": "GUNNN8",
+  "homepage": "https://github.com/GUNNN8/agy-dsh-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GUNNN8/agy-dsh-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GUNNN8/agy-dsh-bridge/issues"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
   "bin": {
-    "agy-dsh-bridge": "./dsh-mcp.mjs"
+    "agy-dsh-bridge": "./cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "dsh-mcp.mjs",
+    "install.mjs",
+    "uninstall.mjs",
+    "selftest.mjs",
+    "lib/",
+    "ui/settings.html",
+    "plugin.json",
+    "mcp_config.json",
+    "assets/logo.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "setup": "node install.mjs",
     "uninstall-bridge": "node uninstall.mjs",
     "selftest": "node selftest.mjs",
-    "test": "node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs",
-    "check": "node --check dsh-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/dsh-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/constants.mjs && node --check lib/runs.mjs && node --check lib/sessions.mjs && node --check lib/attachments.mjs && node --check scripts/build-ui.mjs",
-    "build:ui": "node scripts/build-ui.mjs"
+    "test": "node --test test/v04-guardrails.test.mjs test/v05-stream-runs.test.mjs test/v051-npm-packaging.test.mjs",
+    "check": "node --check cli.mjs && node --check dsh-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/dsh-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/constants.mjs && node --check lib/runs.mjs && node --check lib/sessions.mjs && node --check lib/attachments.mjs && node --check scripts/build-ui.mjs",
+    "build:ui": "node scripts/build-ui.mjs",
+    "prepublishOnly": "npm run check && npm test"
   },
   "keywords": [
     "antigravity",
     "dsh",
     "deepseek",
+    "deepseek-harness",
     "mcp",
     "mcp-app",
+    "mcp-server",
     "plugin"
   ],
   "devDependencies": {
