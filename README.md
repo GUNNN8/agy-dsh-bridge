@@ -1,6 +1,8 @@
-# agy-dsh-bridge
-
-**简体中文** | [English](./README.en.md)
+<div align="center">
+  <img src="./assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
+  <h1>agy-dsh-bridge</h1>
+  <p><b>简体中文</b> · <a href="./README.en.md">English</a></p>
+</div>
 
 一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏、**侧边栏实时会话流与零 AGY 额度轻追问**以及可视化设置面板。
 

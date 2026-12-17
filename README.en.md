@@ -1,6 +1,8 @@
-# agy-dsh-bridge
-
-[简体中文](./README.md) | **English**
+<div align="center">
+  <img src="./assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
+  <h1>agy-dsh-bridge</h1>
+  <p><a href="./README.md">简体中文</a> · <b>English</b></p>
+</div>
 
 A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, a **live sidebar run monitor with zero-AGY-token follow-up chat**, and an interactive settings panel.
 
