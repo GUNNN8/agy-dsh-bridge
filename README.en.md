@@ -4,6 +4,19 @@
 
 A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, a **live sidebar run monitor with zero-AGY-token follow-up chat**, and an interactive settings panel.
 
+<table>
+  <tr>
+    <td align="center" width="36%">
+      <img src="./assets/preview-chat.png" alt="DSH Bridge sidebar streaming chat with collapsible Activity Trace and Quote to Chat" />
+      <br /><sub><b>Sidebar Streaming Chat (0 AGY Tokens · Activity Trace · Quote to Chat)</b></sub>
+    </td>
+    <td align="center" width="64%">
+      <img src="./assets/preview-settings.png" alt="DSH Bridge modular Settings panel with Bento status grid" />
+      <br /><sub><b>Visual Settings Panel (Environment Status · Models · Permissions &amp; MCP Sync)</b></sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Key Features

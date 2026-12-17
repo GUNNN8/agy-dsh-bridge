@@ -413,15 +413,17 @@ h2 {
 }
 
 .badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.28rem;
+  display: inline-block;
+  max-inline-size: 100%;
   padding: 0.08rem 0.44rem;
   border-radius: 999px;
   font-size: 0.73rem;
   font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   flex-shrink: 0;
   border: 0;
   background: var(--tint-hover);
@@ -430,11 +432,13 @@ h2 {
 
 .badge::before {
   content: '';
+  display: inline-block;
   inline-size: 0.36rem;
   block-size: 0.36rem;
+  margin-inline-end: 0.28rem;
   border-radius: 999px;
   background: currentColor;
-  flex-shrink: 0;
+  vertical-align: 0.08em;
 }
 
 .badge-ok {

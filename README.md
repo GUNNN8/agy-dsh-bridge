@@ -4,6 +4,19 @@
 
 一个**零运行时第三方依赖**的 MCP 桥接器与 Antigravity 侧边栏可视化插件，让 [Antigravity (`agy`)](https://antigravity.google/) 能够以**原生异步后台模式**调用本地无头 **DSH (DeepSeek Harness / DeepSeekRuntime)**，并提供多渠道模型自动发现、超时/看门狗/并发护栏、**侧边栏实时会话流与零 AGY 额度轻追问**以及可视化设置面板。
 
+<table>
+  <tr>
+    <td align="center" width="36%">
+      <img src="./assets/preview-chat.png" alt="DSH Bridge 侧边栏流式聊天与可折叠活动轨迹" />
+      <br /><sub><b>侧边栏流式聊天（0 AGY Token 续聊 · 活动轨迹 · 引用到主对话）</b></sub>
+    </td>
+    <td align="center" width="64%">
+      <img src="./assets/preview-settings.png" alt="DSH Bridge 模块化可视化设置与 Bento 运行环境面板" />
+      <br /><sub><b>可视化设置面板（运行环境状态 · 模型渠道 · 权限与 MCP 同步）</b></sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 核心特性

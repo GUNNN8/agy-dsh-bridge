@@ -536,6 +536,7 @@ function addHealthItem(
   const badge = document.createElement('span');
   badge.className = tone === 'ok' ? 'badge badge-ok' : tone === 'warn' ? 'badge badge-warn' : 'badge';
   badge.textContent = badgeText;
+  badge.title = badgeText;
   dd.appendChild(badge);
   if (sub) {
     const subSpan = document.createElement('span');
