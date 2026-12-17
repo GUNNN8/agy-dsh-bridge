@@ -17,7 +17,7 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "agy-dsh-bridge": "./cli.mjs"
+    "agy-dsh-bridge": "cli.mjs"
   },
   "files": [
     "cli.mjs",

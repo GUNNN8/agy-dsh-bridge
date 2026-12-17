@@ -178,7 +178,7 @@ describe('v0.5.1 npm packaging, CLI entrypoint, and self-contained installer', (
     assert.equal(plugin.version, SERVER_VERSION);
     assert.ok(uiHtml.includes(SERVER_VERSION), `ui/settings.html should embed version ${SERVER_VERSION}`);
 
-    assert.equal(pkg.bin?.['agy-dsh-bridge'], './cli.mjs');
+    assert.equal(pkg.bin?.['agy-dsh-bridge'], 'cli.mjs');
     assert.equal(pkg.dependencies, undefined, 'bridge must keep zero runtime npm dependencies');
     assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must declare an explicit files whitelist');
     assert.ok(pkg.repository?.url?.includes('GUNNN8/agy-dsh-bridge'));
