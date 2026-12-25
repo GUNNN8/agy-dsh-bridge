@@ -4,6 +4,10 @@
   <p><a href="https://github.com/GUNNN8/agy-dsh-bridge/blob/main/README.md">简体中文</a> · <b>English</b></p>
   <p>
     <a href="https://www.npmjs.com/package/agy-dsh-bridge"><img src="https://img.shields.io/npm/v/agy-dsh-bridge.svg" alt="npm version" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node-%3E%3D20-339933.svg" alt="Node >= 20" /></a>
+    <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20Apps-6366f1.svg" alt="MCP Compatible" /></a>
+    <img src="https://img.shields.io/badge/Runtime%20Deps-0-0ea5e9.svg" alt="Zero Runtime Dependencies" />
     <a href="https://glama.ai/mcp/servers/GUNNN8/agy-dsh-bridge"><img src="https://glama.ai/mcp/servers/GUNNN8/agy-dsh-bridge/badges/score.svg" alt="GUNNN8/agy-dsh-bridge MCP server" /></a>
   </p>
 </div>
