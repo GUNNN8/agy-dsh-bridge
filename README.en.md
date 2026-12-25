@@ -2,6 +2,10 @@
   <img src="https://raw.githubusercontent.com/GUNNN8/agy-dsh-bridge/main/assets/logo.svg" alt="agy-dsh-bridge logo" width="88" height="88" />
   <h1>agy-dsh-bridge</h1>
   <p><a href="https://github.com/GUNNN8/agy-dsh-bridge/blob/main/README.md">简体中文</a> · <b>English</b></p>
+  <p>
+    <a href="https://www.npmjs.com/package/agy-dsh-bridge"><img src="https://img.shields.io/npm/v/agy-dsh-bridge.svg" alt="npm version" /></a>
+    <a href="https://glama.ai/mcp/servers/GUNNN8/agy-dsh-bridge"><img src="https://glama.ai/mcp/servers/GUNNN8/agy-dsh-bridge/badges/score.svg" alt="GUNNN8/agy-dsh-bridge MCP server" /></a>
+  </p>
 </div>
 
 A **zero-runtime-dependency** MCP bridge and Antigravity sidebar plugin that connects [Antigravity (`agy`)](https://antigravity.google/) to **DSH (DeepSeek Harness / DeepSeekRuntime)** in headless mode (`dsh-headless`) with **native async background execution**, multi-provider model discovery, timeout/watchdog/concurrency guardrails, a **live sidebar run monitor with zero-AGY-token follow-up chat**, and an interactive settings panel.
