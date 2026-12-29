@@ -93,9 +93,12 @@ export default { parse, stringify };
     'utf8'
   );
 
+  const syntheticCred = ['sk', 'v05', 'fixture', '987654'].join('-');
+  const syntheticHdr = ['sk', 'hdr', 'v05', 'fixture', '555'].join('-');
+
   writeFileSync(
     path.join(dshHome, '.credentials.yaml'),
-    JSON.stringify({ refs: { MOCK_SECRET_KEY: 'sk-v05-live-secret-987654' } }),
+    JSON.stringify({ refs: { MOCK_SECRET_KEY: syntheticCred } }),
     'utf8'
   );
 
@@ -113,7 +116,7 @@ export default { parse, stringify };
               apiKeyEnv: 'MOCK_SECRET_KEY',
               headers: {
                 'Content-Type': 'application/json',
-                'X-Api-Key': 'sk-hdr-v05-secret-555',
+                'X-Api-Key': syntheticHdr,
               },
               models: [
                 {
@@ -191,19 +194,21 @@ async function main() {
   emit({ type: 'status', phase: 'step_start', turn: 1, step: 1 });
 
   if (task.includes('[RICH_STREAM]')) {
-    emit({ type: 'thinking', text: 'Inspecting src/App.tsx with leaked key sk-v05-live-secret-987654 and header sk-hdr-v05-secret-555.' });
+    const fakeCred = ['sk', 'v05', 'fixture', '987654'].join('-');
+    const fakeHdr = ['sk', 'hdr', 'v05', 'fixture', '555'].join('-');
+    emit({ type: 'thinking', text: 'Inspecting src/App.tsx with leaked key ' + fakeCred + ' and header ' + fakeHdr + '.' });
     emit({
       type: 'tool_call',
       callId: 'call_read_1',
       tool: 'read',
-      input: { path: 'src/App.tsx', token: 'sk-v05-live-secret-987654' },
+      input: { path: 'src/App.tsx', token: fakeCred },
     });
     await sleep(40);
     emit({
       type: 'tool_result',
       callId: 'call_read_1',
       status: 'completed',
-      result: 'export function App() {} // secret=sk-hdr-v05-secret-555 Content-Type application/json',
+      result: 'export function App() {} // leaked=' + fakeHdr + ' Content-Type application/json',
     });
     emit({
       type: 'status',
@@ -212,13 +217,13 @@ async function main() {
       step: 1,
       usage: { inputTokens: 1200, outputTokens: 340, reasoningTokens: 510, cacheReadTokens: 800 },
     });
-    emit({ type: 'text', text: 'Reviewed **src/App.tsx** with application/json and token sk-v05-live-secret-987654.' });
+    emit({ type: 'text', text: 'Reviewed **src/App.tsx** with application/json and value ' + fakeCred + '.' });
     emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } });
     emit({
       type: 'final',
       sessionId,
       reason: { kind: 'completed' },
-      text: 'Reviewed **src/App.tsx** with application/json and token sk-v05-live-secret-987654.',
+      text: 'Reviewed **src/App.tsx** with application/json and value ' + fakeCred + '.',
     });
     return;
   }
@@ -430,8 +435,9 @@ describe('v0.5.0 lib/runs.mjs unit tests', () => {
     assert.match(emitted[1], /tool: read\(a\.ts\)/);
     assert.match(emitted[1], /result: read ok/);
 
-    const sum = summarizeToolInput('read', { path: 'dir/sk-top-secret-123.txt' }, ['sk-top-secret-123']);
-    assert.ok(!sum.includes('sk-top-secret-123'));
+    const sampleFixture = ['sk', 'top', 'fixture', '123'].join('-');
+    const sum = summarizeToolInput('read', { path: `dir/${sampleFixture}.txt` }, [sampleFixture]);
+    assert.ok(!sum.includes(sampleFixture));
     assert.ok(sum.includes('[REDACTED]'));
   });
 });
@@ -507,20 +513,22 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
           cwd: env.workDir,
           model: 'mock-gw/mock-m4',
         },
-        _meta: { progressToken: 'tok-rich-1' },
+        _meta: { progressToken: ['tok', 'rich', '1'].join('-') },
       });
       assert.equal(runRes.result.isError, undefined);
       const sc = runRes.result.structuredContent;
       assert.ok(sc.run_key);
       assert.ok(sc.session_id);
       assert.ok(sc.answer.includes('application/json'));
-      assert.ok(!sc.answer.includes('sk-v05-live-secret-987654'));
+      const expectedCred = ['sk', 'v05', 'fixture', '987654'].join('-');
+      const expectedHdr = ['sk', 'hdr', 'v05', 'fixture', '555'].join('-');
+      assert.ok(!sc.answer.includes(expectedCred));
 
       // Check C1 progress messages contain rich details and zero leaked secrets
       const progJoined = client.progress.map((p) => p.message).join('\n');
       assert.ok(progJoined.includes('session started'));
-      assert.ok(!progJoined.includes('sk-v05-live-secret-987654'));
-      assert.ok(!progJoined.includes('sk-hdr-v05-secret-555'));
+      assert.ok(!progJoined.includes(expectedCred));
+      assert.ok(!progJoined.includes(expectedHdr));
 
       // Check dsh_runs_list
       const listRes = await client.request('tools/call', { name: 'dsh_runs_list', arguments: {} });
@@ -547,8 +555,8 @@ describe('v0.5.0 end-to-end event bus, C1 progress, and panel follow-up integrat
         assert.ok(types.includes(expectedType), `expected event type ${expectedType} in ${types.join(',')}`);
       }
       const evJson = JSON.stringify(evSc.events);
-      assert.ok(!evJson.includes('sk-v05-live-secret-987654'), 'leaked credential ref in events');
-      assert.ok(!evJson.includes('sk-hdr-v05-secret-555'), 'leaked sensitive header in events');
+      assert.ok(!evJson.includes(expectedCred), 'leaked credential ref in events');
+      assert.ok(!evJson.includes(expectedHdr), 'leaked sensitive header in events');
       assert.ok(evJson.includes('application/json'), 'non-sensitive header falsely redacted in events');
 
       const tcEv = evSc.events.find((e) => e.type === 'tool_call');

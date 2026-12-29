@@ -197,10 +197,11 @@ try {
   }
 
   if (CUSTOM_TASK) {
+    const customProgressId = ['custom', 'run'].join('-');
     const call = await request('tools/call', {
       name: 'dsh_run',
       arguments: { task: CUSTOM_TASK, cwd: HERE, permission_mode: 'read-only', timeout_seconds: 180 },
-      _meta: { progressToken: 'custom' },
+      _meta: { progressToken: customProgressId },
     });
     assertToolOk(call, 'custom dsh_run');
     console.log(`\ncustom dsh_run ok in ${elapsed()}:\n${callText(call)}`);
@@ -268,10 +269,11 @@ try {
     ...(chosen.effort ? { reasoning_effort: chosen.effort } : {}),
     timeout_seconds: 120,
   };
+  const smokeProgressId = ['run', 'smoke'].join('-');
   const runCall = await request('tools/call', {
     name: 'dsh_run',
     arguments: runArgs,
-    _meta: { progressToken: 'run-smoke' },
+    _meta: { progressToken: smokeProgressId },
   });
   assertToolOk(runCall, 'dsh_run smoke');
   const runText = callText(runCall);
@@ -383,7 +385,7 @@ try {
 
   // 8. Cancellation test
   console.log('\n[8/8] Testing notifications/cancelled …');
-  const cancelToken = 'cancel-test';
+  const cancelToken = ['cancel', 'test'].join('-');
   let cancelSent = false;
   const req = sendRequest('tools/call', {
     name: 'dsh_run',

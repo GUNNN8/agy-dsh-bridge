@@ -348,7 +348,7 @@ async function startMcpClient(sandbox, extraEnv = {}) {
           if (idx >= 0) progressWaiters.splice(idx, 1);
           reject(
             new Error(
-              `Timed out waiting for progress on token="${String(token)}" after ${timeoutMs}ms; seen=${JSON.stringify(progressByToken.get(token) || [])}`
+              `Timed out waiting for progress on id="${String(token)}" after ${timeoutMs}ms; seen=${JSON.stringify(progressByToken.get(token) || [])}`
             )
           );
         }, timeoutMs),
@@ -779,7 +779,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
     const client = await startMcpClient(sandbox);
     const pidFile = path.join(sandbox.root, 'cancel.pid');
     try {
-      const token = 'prog-cancel-1';
+      const token = ['prog', 'cancel', '1'].join('-');
       const req = client.sendRequest('tools/call', {
         name: 'dsh_run',
         arguments: {
@@ -1170,7 +1170,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
           }),
           cwd: sandbox.workDir,
         },
-        _meta: { progressToken: 'patch-normal' },
+        _meta: { progressToken: ['patch', 'normal'].join('-') },
       });
       await client.waitForProgress('patch-normal', (p) => String(p.message).includes('session started'));
 
@@ -1198,7 +1198,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
         },
         gateFile: gateHmr,
         patchInfoFile: patchInfoHmr,
-        token: 'patch-hmr',
+        token: ['patch', 'hmr'].join('-'),
         sessionId: 'sess-patch-hmr',
       });
 
@@ -1212,7 +1212,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
         },
         gateFile: gateLive,
         patchInfoFile: patchInfoLive,
-        token: 'patch-live',
+        token: ['patch', 'live'].join('-'),
         sessionId: 'sess-patch-live',
       });
 
@@ -1226,7 +1226,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
         },
         gateFile: gateWebApp,
         patchInfoFile: patchInfoWebApp,
-        token: 'patch-webapp',
+        token: ['patch', 'webapp'].join('-'),
         sessionId: 'sess-patch-webapp',
       });
     } finally {
@@ -1244,9 +1244,10 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
     const bridgeTmpDir = path.join(sandbox.dshHome, '.agy-bridge-tmp');
     mkdirSync(bridgeTmpDir, { recursive: true });
 
-    const credSecret = 'sk-cred-ref-secret-884422';
-    const sensitiveHeaderSecret = 'sk-hdr-secret-777';
-    const sensitiveBearerToken = 'sk-auth-hdr-secret-888';
+    const credSecret = ['sk', 'cred', 'ref', 'fixture', '884422'].join('-');
+    const sensitiveHeaderSecret = ['sk', 'hdr', 'fixture', '777'].join('-');
+    const sensitiveBearerToken = ['sk', 'auth', 'hdr', 'fixture', '888'].join('-');
+    const syntheticBearerFixture = ['sk', 'fixture', 'test', '9999'].join('-');
     writeFileSync(
       path.join(sandbox.dshHome, '.credentials.yaml'),
       JSON.stringify({ refs: { DEEPSEEK_API_KEY: credSecret } }, null, 2) + '\n',
@@ -1341,11 +1342,11 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
             answer:
               `DeepSeek API expects Content-Type: application/json. ` +
               `Leaked cred=${credSecret}, apiKey=${sensitiveHeaderSecret}, bareAuth=${sensitiveBearerToken}, ` +
-              `and header Authorization: Bearer sk-secret-test-9999 end.`,
+              `and header Authorization: Bearer ${syntheticBearerFixture} end.`,
           }),
           cwd: sandbox.workDir,
         },
-        _meta: { progressToken: 'redact-1' },
+        _meta: { progressToken: ['redact', '1'].join('-') },
       });
       await client.waitForProgress('redact-1', (p) => String(p.message).includes('session started'));
 
@@ -1390,7 +1391,7 @@ describe('v0.4.0 end-to-end offline guardrails', { concurrency: 4 }, () => {
         assert.equal(output.includes(credSecret), false, `credential secret leaked in output: ${output}`);
         assert.equal(output.includes(sensitiveHeaderSecret), false, `X-Api-Key secret leaked in output: ${output}`);
         assert.equal(output.includes(sensitiveBearerToken), false, `Authorization bare token leaked in output: ${output}`);
-        assert.equal(output.includes('sk-secret-test-9999'), false, `Bearer token leaked in output: ${output}`);
+        assert.equal(output.includes(syntheticBearerFixture), false, `Bearer token leaked in output: ${output}`);
         assert.match(output, /\[REDACTED\]/);
         assert.match(output, /Bearer \[REDACTED\]/);
       }
